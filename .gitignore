@@ -2,3 +2,4 @@ node_modules
 out
 client_id.json
 .claude/settings.local.json
+CLAUDE.local.md
