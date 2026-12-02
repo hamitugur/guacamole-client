@@ -1,0 +1,95 @@
+/* Pane layer: all webviews sit in one flat container as absolute wrappers.
+   Never re-parent a <webview>; only left/top/width/height change. */
+
+#webview-container {
+  display: flex;
+  flex-direction: column;
+  height: 94vh;
+}
+
+#pane-toolbar {
+  flex: 0 0 auto;
+  margin-bottom: 4px;
+}
+
+#pane-layer {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #2b2f33; /* shows through the gutters between panes */
+}
+
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: #000;
+  border: 2px solid transparent;
+  overflow: hidden;
+}
+
+.pane.pane-focused {
+  border-color: var(--secondary-color, #3498db);
+}
+
+.pane-header {
+  flex: 0 0 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 8px;
+  background: #3a3f44;
+  color: #e6e6e6;
+  font-size: 12px;
+  user-select: none;
+  cursor: default;
+}
+
+.pane.pane-focused .pane-header {
+  background: #2c6a96;
+}
+
+.pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-btn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.pane-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.pane-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pane-btn-close {
+  font-size: 18px;
+}
+
+.pane-webview {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}

@@ -244,58 +244,161 @@ window.addEventListener('DOMContentLoaded', async () => {
   });
 
 
-  function openWebview(connection) {
-    const r1 = document.getElementById('r1').querySelectorAll(".webview-wrapper").length;
-    const r2 = document.getElementById('r2').querySelectorAll(".webview-wrapper").length;
-    let container = "";
-    if ((r1+r2) > 9) {
-      window.electronAPI.popUp({
-        "type": "info",
-        "title": "Window Alert!",
-        "message": "You've reached the maximum window size allowed!!!"
-      });
-      return;
-    } else if (r1 < 5) {
-      container = document.getElementById('r1');
-    } else {
-      container = document.getElementById('r2');
+  // ---------- pane layer ----------
+  // All webviews live in a flat #pane-layer as absolutely positioned wrappers.
+  // They are NEVER moved in the DOM (that would reload the page and drop the
+  // RDP/SSH session): the layout model decides each wrapper's rectangle and
+  // only left/top/width/height styles change. Add = append, close = remove.
+
+  const GUTTER = 4;
+  // One layout tree per tab (tabs themselves are out of scope for now).
+  const state = {tabs: [{tree: null, focusId: null, zoomId: null}], active: 0};
+  const currentTab = () => state.tabs[state.active];
+  const panes = new Map(); // paneId -> {el, webview, connection}
+  const paneLayer = document.getElementById('pane-layer');
+  let paneSeq = 0;
+  let lastRects = {};
+
+  function applyLayout() {
+    const tab = currentTab();
+    const w = paneLayer.clientWidth;
+    const h = paneLayer.clientHeight;
+    if (!w || !h) return;
+    lastRects = Layout.computeRects(tab.tree, w, h, GUTTER).panes;
+    panes.forEach((p, id) => {
+      let r = lastRects[id];
+      if (!r) return;
+      let hidden = false;
+      let z = '';
+      if (tab.zoomId) {
+        if (id === tab.zoomId) {
+          r = {x: 0, y: 0, width: w, height: h};
+          z = '10';
+        } else {
+          hidden = true; // keep size, just hide: the webview must not reload
+        }
+      }
+      const st = p.el.style;
+      st.left = r.x + 'px';
+      st.top = r.y + 'px';
+      st.width = r.width + 'px';
+      st.height = r.height + 'px';
+      st.visibility = hidden ? 'hidden' : 'visible';
+      st.zIndex = z;
+      p.el.classList.toggle('pane-focused', id === tab.focusId);
+      p.el.classList.toggle('pane-zoomed', id === tab.zoomId);
+    });
+  }
+
+  new ResizeObserver(() => applyLayout()).observe(paneLayer);
+
+  function setFocus(id) {
+    const tab = currentTab();
+    if (tab.focusId === id) return;
+    tab.focusId = id;
+    applyLayout();
+  }
+
+  function toggleZoom(id) {
+    const tab = currentTab();
+    tab.zoomId = tab.zoomId === id ? null : id;
+    if (tab.zoomId) tab.focusId = id;
+    applyLayout();
+  }
+
+  function closePane(id) {
+    const tab = currentTab();
+    const p = panes.get(id);
+    if (!p) return;
+    const before = Layout.paneIds(tab.tree);
+    const idx = before.indexOf(id);
+    tab.tree = Layout.removePane(tab.tree, id);
+    const rest = Layout.paneIds(tab.tree);
+    if (tab.zoomId === id) tab.zoomId = null;
+    if (tab.focusId === id) {
+      tab.focusId = rest.length ? rest[Math.min(idx, rest.length - 1)] : null;
     }
+    p.el.remove();
+    panes.delete(id);
+    applyLayout();
+  }
 
+  function paneButton(className, glyph, title, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pane-btn ' + className;
+    b.title = title;
+    if (glyph.startsWith('glyphicon')) {
+      const i = document.createElement('i');
+      i.className = glyph;
+      b.appendChild(i);
+    } else {
+      b.textContent = glyph;
+    }
+    b.addEventListener('mousedown', (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onClick(e);
+    });
+    return b;
+  }
 
+  function openWebview(connection) {
+    const tab = currentTab();
+    const paneId = `pane-${++paneSeq}`;
 
-    const webviewId = `webview-${connection.identifier}-${Date.now()}`;
+    // Where does the new pane go? Split the focused pane along its long edge.
+    tab.zoomId = null;
+    if (tab.tree && tab.focusId && panes.has(tab.focusId)) {
+      const r = lastRects[tab.focusId];
+      const dir = r && r.height > r.width ? 'col' : 'row';
+      tab.tree = Layout.splitPane(tab.tree, tab.focusId, dir, paneId, 'after');
+    } else if (tab.tree) {
+      const ids = Layout.paneIds(tab.tree);
+      tab.tree = Layout.splitPane(tab.tree, ids[ids.length - 1], 'row', paneId, 'after');
+    } else {
+      tab.tree = Layout.pane(paneId);
+    }
+    tab.focusId = paneId;
 
-    const webviewWrapper = document.createElement('div');
-    webviewWrapper.className = 'webview-wrapper';
-    webviewWrapper.id = webviewId;
+    const el = document.createElement('div');
+    el.className = 'pane';
+    el.id = paneId;
+
+    const header = document.createElement('div');
+    header.className = 'pane-header';
+    const title = document.createElement('span');
+    title.className = 'pane-title';
+    title.textContent = connection.text;
+    title.title = connection.text;
+    header.appendChild(title);
+    // Broadcast toggle: placeholder until Stage 6.
+    const bcast = paneButton('pane-btn-broadcast', 'glyphicon glyphicon-signal', 'Broadcast (coming soon)', () => {});
+    bcast.disabled = true;
+    header.appendChild(bcast);
+    header.appendChild(paneButton('pane-btn-zoom', 'glyphicon glyphicon-resize-full', 'Full screen / restore', () => toggleZoom(paneId)));
+    header.appendChild(paneButton('pane-btn-close', '×', 'Close', () => closePane(paneId)));
 
     const webview = document.createElement('webview');
-    webview.className = 'connection-webview w-100 h-100';
+    webview.className = 'pane-webview';
     webview.setAttribute('partition', 'persist:guacamole');
     webview.setAttribute('allowpopups', '');
     const base64Encoded = btoa(`${connection.identifier}\0c\0${GUACAMOLE_TYPE}`);
     const base64WithoutPadding = base64Encoded.replace(/=/g, '');
     webview.src = `${GUACAMOLE_URL}/#/client/${base64WithoutPadding}?token=${token}`;
-
-    const cbtn = document.createElement('button');
-    cbtn.className = 'close ';
-    cbtn.setAttribute('aria-label', 'Close');
-    const cbtns = document.createElement('span');
-    cbtns.className = "float-right";
-    cbtns.setAttribute('aria-hidden', true);
-    cbtns.innerHTML = '&times;';
-    cbtn.appendChild(cbtns);
-    cbtns.onclick = () => {
-
-      webviewWrapper.remove();
-      updateLayout();
-    };
-
-
     webview.setAttribute('disableblinkfeatures', 'Autofill');
     webview.setAttribute('disablewebsecurity', 'on');
 
-    webview.addEventListener("focus", (e) => {
+    header.addEventListener('mousedown', () => {
+      setFocus(paneId);
+      if (!write_all) {
+        try { webview.focus(); } catch (e) { /* not ready yet */ }
+      }
+    });
+
+    webview.addEventListener('focus', () => {
+      setFocus(paneId);
+      // Legacy behaviour (removed in Stage 6): focusing a webview ends broadcast.
       if (write_all) {
         write_all = false;
         change_button();
@@ -309,38 +412,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       );
     });
 
-    webviewWrapper.appendChild(cbtn);
-    webviewWrapper.appendChild(webview);
-    container.appendChild(webviewWrapper);
+    el.appendChild(header);
+    el.appendChild(webview);
+    paneLayer.appendChild(el);
+    panes.set(paneId, {el, webview, connection});
 
-    updateLayout();
-  }
-
-
-  async function updateLayout() {
-    const classTemp = "webview-wrapper card";
-    let total_h = (document.querySelectorAll(".webview-wrapper").length < 6) ? 92 : 46;
-    if(document.getElementById("r2").querySelectorAll(".webview-wrapper").length > 0 ) {
-      total_h = 46;
-    }
-
-    for (let i = 1; i < 3; i++) {
-      webviews = document.getElementById("r" + i).querySelectorAll(".webview-wrapper");
-
-      total = webviews.length;
-
-      webviews.forEach((view, index) => {
-        let md = 0;
-        if (index < 3) {
-          md = Math.floor((12 / total));
-        } else {
-          md = Math.ceil((12 / total));
-        }
-        view.className = classTemp + " col-md-" + md;
-        view.style = "height: " + total_h + "vh;";
-
-      });
-    }
+    applyLayout();
   }
 
   function showLoading(show) {
