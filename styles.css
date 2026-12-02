@@ -53,10 +53,10 @@ body.broadcast-on .pane.pane-broadcast {
   margin: 0;
 }
 
-#custom-layout input {
-  width: 48px;
-  height: 31px;
-  padding: 2px 4px;
+/* Same box as .btn-sm (Bootstrap's .form-control-sm gives the matching height). */
+#custom-layout input.form-control {
+  width: 56px;
+  padding: 0.25rem 0.25rem;
   text-align: center;
 }
 
@@ -73,8 +73,22 @@ body.broadcast-on .pane.pane-broadcast {
   background: transparent;
 }
 
-#sidebar-resizer:hover {
-  background: rgba(52, 152, 219, 0.4);
+#sidebar-resizer {
+  transition: background-color 0.1s;
+}
+
+#sidebar-resizer:hover,
+#sidebar-resizer.active {
+  background: #3498db;
+}
+
+/* Long connection names: scroll horizontally instead of being cut off. */
+#tree {
+  overflow: auto;
+}
+
+#tree .jstree-container-ul {
+  min-width: max-content;
 }
 
 body.sidebar-collapsed #sidebar,

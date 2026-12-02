@@ -5,10 +5,9 @@
   <meta charset="UTF-8">
   <title>Guacamole Client</title>
 
-  <link rel="stylesheet" href="https://static.jstree.com/3.3.17/assets/bootstrap/css/bootstrap.min.css" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@4.3.1/dist/css/bootstrap.min.css"
-    integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw1T" crossorigin="anonymous">
-  <link rel="stylesheet" href="https://static.jstree.com/3.3.17/assets/dist/themes/default/style.min.css" />
+  <link rel="stylesheet" href="node_modules/bootstrap3/dist/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="node_modules/bootstrap/dist/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="node_modules/jstree/dist/themes/default/style.min.css" />
   <link rel="stylesheet" href="styles.css" />
   <style>
     .card {
@@ -131,6 +130,7 @@
         <div class="col-md-10" id="webview-container">
           <div id="pane-toolbar">
             <button type="button" class="btn btn-outline-secondary btn-sm" id="sidebarToggle" title="Show / hide connections">&#9776;</button>
+            <button type="button" class="btn btn-primary btn-sm" id="autoTileButton" title="Auto-tile is ON: panes are kept in a balanced grid">Auto</button>
             <div class="btn-group btn-group-sm" id="layout-presets" role="group" aria-label="Layouts">
               <button type="button" class="btn btn-outline-secondary" data-rows="1" data-cols="2" title="1 row, 2 columns">1x2</button>
               <button type="button" class="btn btn-outline-secondary" data-rows="2" data-cols="1" title="2 rows, 1 column">2x1</button>
@@ -140,9 +140,9 @@
               <button type="button" class="btn btn-outline-secondary" data-rows="3" data-cols="4">3x4</button>
             </div>
             <form id="custom-layout" title="Custom rows x columns">
-              <input type="number" id="customRows" min="1" max="20" value="2" aria-label="Rows">
+              <input type="number" class="form-control form-control-sm" id="customRows" min="1" max="20" value="2" aria-label="Rows">
               <span>&times;</span>
-              <input type="number" id="customCols" min="1" max="20" value="2" aria-label="Columns">
+              <input type="number" class="form-control form-control-sm" id="customCols" min="1" max="20" value="2" aria-label="Columns">
               <button type="submit" class="btn btn-outline-secondary btn-sm">Apply</button>
             </form>
             <div id="broadcast-controls">

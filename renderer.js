@@ -94,7 +94,8 @@ window.addEventListener('DOMContentLoaded', async () => {
           'id': prefix_group + group.identifier,
           'identifier': group.identifier,
           'parent': parent_name,
-          'text': group.name
+          'text': group.name,
+          'a_attr': {'title': group.name}
         });
         createMenuArray(group.childConnectionGroups, prefix_group + group.identifier);
       } else {
@@ -102,7 +103,8 @@ window.addEventListener('DOMContentLoaded', async () => {
           'id': prefix_group + group.identifier,
           'identifier': group.identifier,
           'parent': parent_name,
-          'text': group.name
+          'text': group.name,
+          'a_attr': {'title': group.name}
         });
         group.childConnections.forEach((conn) => {
           menu_array.push({
@@ -110,6 +112,7 @@ window.addEventListener('DOMContentLoaded', async () => {
             'parent': prefix_group + group.identifier,
             'identifier': conn.identifier,
             'text': conn.name,
+            'a_attr': {'title': conn.name},
             "type": "file"
           });
         });
@@ -199,7 +202,10 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const GUTTER = 4;
   // One layout tree per tab (tabs themselves are out of scope for now).
-  const state = {tabs: [{tree: null, focusId: null, zoomId: null}], active: 0};
+  // autoTile: while on, opening/closing panes re-tiles all of them into a
+  // balanced grid. Manual layout actions (divider drag, pane drag & drop,
+  // keyboard splits, layout presets) switch it off.
+  const state = {tabs: [{tree: null, focusId: null, zoomId: null, autoTile: true}], active: 0};
   const currentTab = () => state.tabs[state.active];
   const panes = new Map(); // paneId -> {el, webview, connection}
   const paneLayer = document.getElementById('pane-layer');
@@ -238,6 +244,33 @@ window.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('blur', end);
   }
 
+  // Balanced grid for n panes: cols = ceil(sqrt(n)), rows = ceil(n / cols),
+  // filled row-major in the given order (the last row fills the full width).
+  function tileIds(ids) {
+    if (!ids.length) return null;
+    const cols = Math.ceil(Math.sqrt(ids.length));
+    const rows = Math.ceil(ids.length / cols);
+    return Layout.grid(rows, cols, ids);
+  }
+
+  function setAutoTile(on) {
+    currentTab().autoTile = on;
+    const b = document.getElementById('autoTileButton');
+    b.classList.toggle('btn-primary', on);
+    b.classList.toggle('btn-outline-secondary', !on);
+    b.title = on ? 'Auto-tile is ON: panes are kept in a balanced grid'
+                 : 'Auto-tile is OFF: click to re-tile into a balanced grid';
+  }
+
+  document.getElementById('autoTileButton').addEventListener('click', (e) => {
+    const tab = currentTab();
+    setAutoTile(true);
+    // Model change only: wrappers get new rectangles, webviews stay put.
+    tab.tree = tileIds(Layout.paneIds(tab.tree));
+    applyLayout();
+    e.currentTarget.blur();
+  });
+
   function startDividerDrag(e, d) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -246,6 +279,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const horizontal = d.dir === 'row';
     const start = horizontal ? e.clientX : e.clientY;
     beginDrag(horizontal ? 'resizing-col' : 'resizing-row', (ev) => {
+      if (tab.autoTile) setAutoTile(false); // a real drag (not a plain click)
       const pos = horizontal ? ev.clientX : ev.clientY;
       // Always resize from the tree at drag start: no accumulated drift, and
       // the minimum pane size clamp stays exact.
@@ -317,6 +351,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         drop = targetAt(upEvent); // use the final pointer position
         if (drop) {
           const tab = currentTab();
+          setAutoTile(false);
           if (drop.zone === 'center') {
             tab.tree = Layout.swapPanes(tab.tree, paneId, drop.paneId);
           } else {
@@ -357,6 +392,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   function applyPreset(rows, cols) {
     const tab = currentTab();
+    setAutoTile(false);
     const ids = Layout.paneIds(tab.tree);
     if (!ids.length) return;
     // Pure model change: wrappers only get new rectangles, no webview moves.
@@ -390,12 +426,25 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (e.button !== 0) return;
     e.preventDefault();
     const sidebar = document.getElementById('sidebar');
+    const resizer = document.getElementById('sidebar-resizer');
     const left = sidebar.getBoundingClientRect().left;
+    resizer.classList.add('active');
     beginDrag('resizing-col', (ev) => {
-      const max = Math.max(240, window.innerWidth * 0.6);
-      const width = Math.max(180, Math.min(max, ev.clientX - left));
-      document.documentElement.style.setProperty('--sidebar-w', width + 'px');
-    });
+      setSidebarWidth(ev.clientX - left);
+    }, () => resizer.classList.remove('active'));
+  });
+
+  // Sidebar width: at least 120px, at most window width - 300px.
+  function setSidebarWidth(px) {
+    const max = Math.max(120, window.innerWidth - 300);
+    const width = Math.max(120, Math.min(max, px));
+    document.documentElement.style.setProperty('--sidebar-w', width + 'px');
+  }
+
+  // Shrinking the window must not leave the sidebar wider than the limit.
+  window.addEventListener('resize', () => {
+    const current = parseFloat(document.documentElement.style.getPropertyValue('--sidebar-w'));
+    if (current) setSidebarWidth(current);
   });
 
   function applyLayout() {
@@ -455,6 +504,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const before = Layout.paneIds(tab.tree);
     const idx = before.indexOf(id);
     tab.tree = Layout.removePane(tab.tree, id);
+    if (tab.autoTile) tab.tree = tileIds(Layout.paneIds(tab.tree));
     const rest = Layout.paneIds(tab.tree);
     if (tab.zoomId === id) tab.zoomId = null;
     if (tab.focusId === id) {
@@ -493,8 +543,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     const tab = currentTab();
     const paneId = `pane-${++paneSeq}`;
 
+    if (forcedDir) setAutoTile(false); // keyboard split = manual layout
     tab.zoomId = null;
-    if (tab.tree && tab.focusId && panes.has(tab.focusId)) {
+    if (tab.autoTile) {
+      // Balanced grid of all panes in their current order, new one last.
+      tab.tree = tileIds(Layout.paneIds(tab.tree).concat(paneId));
+    } else if (tab.tree && tab.focusId && panes.has(tab.focusId)) {
       const r = lastRects[tab.focusId];
       const dir = forcedDir || (r && r.height > r.width ? 'col' : 'row');
       tab.tree = Layout.splitPane(tab.tree, tab.focusId, dir, paneId, 'after');
