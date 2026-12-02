@@ -376,6 +376,37 @@ test('neighbor across uneven rows (3 on top, 1 below)', () => {
   assert.strictEqual(L.neighbor(t2, r2, 'b', 'down'), null);
 });
 
+// ---------- dropTarget / dropRect ----------
+
+test('dropTarget zones: center, edges, corners, gutter', () => {
+  const t = L.grid(1, 2, ['a', 'b']);
+  const { panes } = L.computeRects(t, 1004, 400, 4); // a: 0..500, gutter 500..504, b: 504..1004
+  assert.deepStrictEqual(L.dropTarget(panes, 250, 200), { paneId: 'a', zone: 'center' });
+  assert.deepStrictEqual(L.dropTarget(panes, 10, 200), { paneId: 'a', zone: 'left' });
+  assert.deepStrictEqual(L.dropTarget(panes, 490, 200), { paneId: 'a', zone: 'right' });
+  assert.deepStrictEqual(L.dropTarget(panes, 250, 5), { paneId: 'a', zone: 'top' });
+  assert.deepStrictEqual(L.dropTarget(panes, 250, 395), { paneId: 'a', zone: 'bottom' });
+  assert.deepStrictEqual(L.dropTarget(panes, 800, 200), { paneId: 'b', zone: 'center' });
+  assert.deepStrictEqual(L.dropTarget(panes, 502, 200), null); // gutter
+  assert.deepStrictEqual(L.dropTarget(panes, -1, 10), null);
+  assert.deepStrictEqual(L.dropTarget(panes, 2000, 10), null);
+  // corner: nearer edge wins (5px from left vs 50px from top of a 400px-high pane)
+  assert.strictEqual(L.dropTarget(panes, 5, 50).zone, 'left');
+  assert.strictEqual(L.dropTarget(panes, 100, 5).zone, 'top');
+  // 25% boundary
+  assert.strictEqual(L.dropTarget(panes, 124, 200).zone, 'left');
+  assert.strictEqual(L.dropTarget(panes, 126, 200).zone, 'center');
+});
+
+test('dropRect halves the target on the dropped edge', () => {
+  const r = { x: 10, y: 20, width: 101, height: 60 };
+  assert.deepStrictEqual(L.dropRect(r, 'center'), r);
+  assert.deepStrictEqual(L.dropRect(r, 'left'), { x: 10, y: 20, width: 50, height: 60 });
+  assert.deepStrictEqual(L.dropRect(r, 'right'), { x: 61, y: 20, width: 50, height: 60 });
+  assert.deepStrictEqual(L.dropRect(r, 'top'), { x: 10, y: 20, width: 101, height: 30 });
+  assert.deepStrictEqual(L.dropRect(r, 'bottom'), { x: 10, y: 50, width: 101, height: 30 });
+});
+
 // ---------- serialize / deserialize ----------
 
 test('serialize round-trip', () => {

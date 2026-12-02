@@ -414,6 +414,42 @@
     return best.id;
   }
 
+  // ---------- drag & drop helpers ----------
+
+  /**
+   * Which pane / zone is under (x, y)? `rects` is computeRects().panes (or
+   * the panes map). Zone is 'left' | 'right' | 'top' | 'bottom' when the point
+   * is within the outer `edgeRatio` (default 25%) of that side, else 'center'.
+   * In a corner the nearer edge wins. Returns null over a gutter / outside.
+   */
+  function dropTarget(rects, x, y, edgeRatio = 0.25) {
+    const all = rects.panes || rects;
+    for (const id of Object.keys(all)) {
+      const r = all[id];
+      if (x < r.x || y < r.y || x >= r.x + r.width || y >= r.y + r.height) continue;
+      const fx = (x - r.x) / r.width;
+      const fy = (y - r.y) / r.height;
+      const dist = [['left', fx], ['right', 1 - fx], ['top', fy], ['bottom', 1 - fy]];
+      let best = dist[0];
+      for (const d of dist) if (d[1] < best[1]) best = d;
+      return { paneId: id, zone: best[1] < edgeRatio ? best[0] : 'center' };
+    }
+    return null;
+  }
+
+  /** Rectangle that a drop in `zone` would occupy (for the highlight). */
+  function dropRect(rect, zone) {
+    const hw = Math.floor(rect.width / 2);
+    const hh = Math.floor(rect.height / 2);
+    switch (zone) {
+      case 'left': return { x: rect.x, y: rect.y, width: hw, height: rect.height };
+      case 'right': return { x: rect.x + rect.width - hw, y: rect.y, width: hw, height: rect.height };
+      case 'top': return { x: rect.x, y: rect.y, width: rect.width, height: hh };
+      case 'bottom': return { x: rect.x, y: rect.y + rect.height - hh, width: rect.width, height: hh };
+      default: return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }
+  }
+
   // ---------- persistence ----------
 
   /** Structural validation; throws on invalid trees. Returns the tree. */
@@ -465,6 +501,8 @@
     grid,
     computeRects,
     neighbor,
+    dropTarget,
+    dropRect,
     validate,
     serialize,
     deserialize,

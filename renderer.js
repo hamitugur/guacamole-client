@@ -263,7 +263,9 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // Disable webview mouse capture while dragging (webviews swallow mouse
   // events, so the drag would stall as soon as the cursor enters one).
-  function beginDrag(cursorClass, onMove) {
+  // onEnd(mouseupEvent | null): null when the drag ended without a mouseup
+  // (window lost focus).
+  function beginDrag(cursorClass, onMove, onEnd) {
     document.body.classList.add('resizing', cursorClass);
     let raf = 0;
     let lastEvent = null;
@@ -276,12 +278,13 @@ window.addEventListener('DOMContentLoaded', async () => {
         });
       }
     };
-    const end = () => {
+    const end = (ev) => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', end);
       window.removeEventListener('blur', end);
       if (raf) cancelAnimationFrame(raf);
       document.body.classList.remove('resizing', cursorClass);
+      if (onEnd) onEnd(ev && ev.type === 'mouseup' ? ev : null);
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', end);
@@ -301,6 +304,82 @@ window.addEventListener('DOMContentLoaded', async () => {
       // the minimum pane size clamp stays exact.
       tab.tree = Layout.resize(startTree, d.splitPath, d.index, (pos - start) / d.length, {length: d.length});
       applyLayout();
+    });
+  }
+
+  // ---------- drag a pane by its title bar: swap / move to edge ----------
+  // Purely a model change (swapPanes / movePaneToEdge) followed by applyLayout:
+  // wrappers get new rectangles, webviews are never re-parented or reloaded.
+
+  let dropHighlight = null;
+
+  function showDropHighlight(rect) {
+    if (!dropHighlight) {
+      dropHighlight = document.createElement('div');
+      dropHighlight.id = 'drop-highlight';
+      paneLayer.appendChild(dropHighlight);
+    }
+    if (!rect) {
+      dropHighlight.style.display = 'none';
+      return;
+    }
+    dropHighlight.style.display = 'block';
+    dropHighlight.style.left = rect.x + 'px';
+    dropHighlight.style.top = rect.y + 'px';
+    dropHighlight.style.width = rect.width + 'px';
+    dropHighlight.style.height = rect.height + 'px';
+  }
+
+  function startPaneDrag(e, paneId) {
+    if (e.button !== 0 || currentTab().zoomId) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const source = panes.get(paneId);
+    let active = false;
+    let cancelled = false;
+    let drop = null;
+
+    const targetAt = (ev) => {
+      const box = paneLayer.getBoundingClientRect();
+      const t = Layout.dropTarget(lastRects, ev.clientX - box.left, ev.clientY - box.top);
+      return t && t.paneId !== paneId ? t : null; // dropping on itself = nothing
+    };
+
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') {
+        cancelled = true;
+        showDropHighlight(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+
+    beginDrag('dragging-pane', (ev) => {
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+        active = true;
+        source.el.classList.add('pane-drag-source');
+      }
+      if (cancelled) return;
+      drop = targetAt(ev);
+      showDropHighlight(drop ? Layout.dropRect(lastRects[drop.paneId], drop.zone) : null);
+    }, (upEvent) => {
+      document.removeEventListener('keydown', onKey);
+      source.el.classList.remove('pane-drag-source');
+      showDropHighlight(null);
+      if (active && !cancelled && upEvent) {
+        drop = targetAt(upEvent); // use the final pointer position
+        if (drop) {
+          const tab = currentTab();
+          if (drop.zone === 'center') {
+            tab.tree = Layout.swapPanes(tab.tree, paneId, drop.paneId);
+          } else {
+            tab.tree = Layout.movePaneToEdge(tab.tree, paneId, drop.paneId, drop.zone);
+          }
+          tab.focusId = paneId;
+          applyLayout();
+        }
+      }
+      if (panes.has(paneId)) focusPaneWebview(paneId);
     });
   }
 
@@ -506,11 +585,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     webview.setAttribute('disableblinkfeatures', 'Autofill');
     webview.setAttribute('disablewebsecurity', 'on');
 
-    header.addEventListener('mousedown', () => {
+    header.addEventListener('mousedown', (e) => {
+      // Keyboard focus goes to the webview only once the drag ends: while the
+      // host document owns it, Esc can cancel the drag.
+      startPaneDrag(e, paneId);
       setFocus(paneId);
-      if (!write_all) {
-        try { webview.focus(); } catch (e) { /* not ready yet */ }
-      }
     });
 
     webview.addEventListener('focus', () => {

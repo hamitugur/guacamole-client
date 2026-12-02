@@ -81,6 +81,30 @@ body.resizing-row * {
   cursor: row-resize !important;
 }
 
+/* Pane drag & drop */
+.pane-header {
+  cursor: grab;
+}
+
+body.dragging-pane,
+body.dragging-pane * {
+  cursor: grabbing !important;
+}
+
+.pane.pane-drag-source {
+  opacity: 0.6;
+}
+
+#drop-highlight {
+  position: absolute;
+  z-index: 20;
+  display: none;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: rgba(52, 152, 219, 0.35);
+  border: 2px dashed #3498db;
+}
+
 .divider {
   position: absolute;
   z-index: 5;
