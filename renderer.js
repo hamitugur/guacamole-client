@@ -259,6 +259,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   let paneSeq = 0;
   let lastRects = {};
   const dividerEls = [];
+  let lastDividers = [];
 
   // Disable webview mouse capture while dragging (webviews swallow mouse
   // events, so the drag would stall as soon as the cursor enters one).
@@ -378,6 +379,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!w || !h) return;
     const computed = Layout.computeRects(tab.tree, w, h, GUTTER);
     lastRects = computed.panes;
+    lastDividers = computed.dividers;
     renderDividers(computed.dividers);
     panes.forEach((p, id) => {
       let r = lastRects[id];
@@ -457,15 +459,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     return b;
   }
 
-  function openWebview(connection) {
+  // forcedDir ('row' | 'col'): explicit split direction (keyboard shortcuts);
+  // otherwise the focused pane is split along its long edge.
+  function openWebview(connection, forcedDir) {
     const tab = currentTab();
     const paneId = `pane-${++paneSeq}`;
 
-    // Where does the new pane go? Split the focused pane along its long edge.
     tab.zoomId = null;
     if (tab.tree && tab.focusId && panes.has(tab.focusId)) {
       const r = lastRects[tab.focusId];
-      const dir = r && r.height > r.width ? 'col' : 'row';
+      const dir = forcedDir || (r && r.height > r.width ? 'col' : 'row');
       tab.tree = Layout.splitPane(tab.tree, tab.focusId, dir, paneId, 'after');
     } else if (tab.tree) {
       const ids = Layout.paneIds(tab.tree);
@@ -533,6 +536,104 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     applyLayout();
   }
+
+  // ---------- application shortcuts (menu accelerators, see main.js) ----------
+
+  function focusPaneWebview(id) {
+    const p = panes.get(id);
+    if (p && !write_all) {
+      try { p.webview.focus(); } catch (e) { /* not ready yet */ }
+    }
+  }
+
+  // Connection for a keyboard split: the connection selected in the tree,
+  // else the focused pane's connection.
+  function connectionForSplit() {
+    const treeInst = $('#tree').jstree(true);
+    if (treeInst) {
+      const selected = treeInst.get_selected(true).find((n) => n.id === 'conn_' + n.original.identifier);
+      if (selected) return selected.original;
+    }
+    const tab = currentTab();
+    const p = tab.focusId && panes.get(tab.focusId);
+    return p ? p.connection : null;
+  }
+
+  function navigatePane(dir) {
+    const tab = currentTab();
+    if (tab.zoomId || !tab.tree) return;
+    let target;
+    if (!tab.focusId || !panes.has(tab.focusId)) {
+      target = Layout.paneIds(tab.tree)[0];
+    } else {
+      target = Layout.neighbor(tab.tree, lastRects, tab.focusId, dir);
+    }
+    if (!target) return;
+    setFocus(target);
+    focusPaneWebview(target);
+  }
+
+  // Move the divider on the focused pane's `dir` side in that direction
+  // (grows the pane when it has a neighbour that way). A pane on the outer edge
+  // has no divider on that side, so its opposite divider moves instead (shrinks it).
+  function resizePane(dir) {
+    const tab = currentTab();
+    const id = tab.focusId;
+    if (tab.zoomId || !tab.tree || !id) return;
+    const path = Layout.findPane(tab.tree, id);
+    if (!path || !path.length) return;
+    const axis = (dir === 'left' || dir === 'right') ? 'row' : 'col';
+    const positive = dir === 'right' || dir === 'down';
+
+    const find = (wantAfter) => {
+      for (let k = path.length - 1; k >= 0; k--) {
+        const splitPath = path.slice(0, k);
+        const node = Layout.getNode(tab.tree, splitPath);
+        if (node.dir !== axis) continue;
+        const i = path[k];
+        if (wantAfter && i < node.children.length - 1) return {splitPath, index: i};
+        if (!wantAfter && i > 0) return {splitPath, index: i - 1};
+      }
+      return null;
+    };
+    const hit = find(positive) || find(!positive);
+    if (!hit) return;
+    const div = lastDividers.find((d) => d.index === hit.index &&
+      d.splitPath.length === hit.splitPath.length && d.splitPath.every((v, j) => v === hit.splitPath[j]));
+    if (!div) return;
+    const step = 40 / div.length;
+    tab.tree = Layout.resize(tab.tree, hit.splitPath, hit.index, positive ? step : -step, {length: div.length});
+    applyLayout();
+  }
+
+  window.electronAPI.onAppCommand((cmd, arg) => {
+    const tab = currentTab();
+    switch (cmd) {
+      case 'split': {
+        const connection = connectionForSplit();
+        if (connection) openWebview(connection, arg);
+        break;
+      }
+      case 'close-pane':
+        if (tab.focusId) {
+          closePane(tab.focusId);
+          if (tab.focusId) focusPaneWebview(tab.focusId);
+        }
+        break;
+      case 'toggle-zoom':
+        if (tab.focusId) toggleZoom(tab.focusId);
+        break;
+      case 'navigate':
+        navigatePane(arg);
+        break;
+      case 'resize':
+        resizePane(arg);
+        break;
+      case 'preset':
+        applyPreset(arg.rows, arg.cols);
+        break;
+    }
+  });
 
   function showLoading(show) {
     document.getElementById('loading').style.display = show ? 'flex' : 'none';

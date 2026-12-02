@@ -1,4 +1,4 @@
-const {app, BrowserWindow, ipcMain,ipcRenderer, webContents, dialog, autoUpdater} = require('electron');
+const {app, BrowserWindow, ipcMain,ipcRenderer, webContents, dialog, autoUpdater, Menu} = require('electron');
 const {updateElectronApp, UpdateSourceType} = require('update-electron-app');
 const { sendEvent } = require('./analytics');
 
@@ -102,6 +102,108 @@ async function createWindow() {
 
 }
 
+// Application shortcuts are native menu accelerators: when a <webview> has
+// focus the host document never sees key events, but menu accelerators still
+// fire. Each item just forwards a command to the renderer.
+function buildAppMenu() {
+  const isMac = process.platform === 'darwin';
+  const send = (cmd, arg) => () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app-command', cmd, arg);
+    }
+  };
+
+  const navMod = 'CmdOrCtrl+Alt+';
+  const resizeMod = isMac ? 'Cmd+Ctrl+' : 'Ctrl+Alt+Shift+';
+  const arrows = [['Left', 'left'], ['Up', 'up'], ['Right', 'right'], ['Down', 'down']];
+  const presets = [['1', '1x2', 1, 2], ['2', '2x1', 2, 1], ['3', '2x2', 2, 2],
+    ['4', '2x3', 2, 3], ['5', '3x3', 3, 3], ['6', '3x4', 3, 4]];
+
+  const paneMenu = {
+    label: 'Pane',
+    submenu: [
+      {label: 'Split Vertically', accelerator: 'CmdOrCtrl+D', click: send('split', 'row')},
+      {label: 'Split Horizontally', accelerator: 'CmdOrCtrl+Shift+D', click: send('split', 'col')},
+      {label: 'Close Pane', accelerator: 'CmdOrCtrl+W', click: send('close-pane')},
+      {label: 'Toggle Full Screen Pane', accelerator: 'CmdOrCtrl+Shift+Enter', click: send('toggle-zoom')},
+      {type: 'separator'},
+      {
+        label: 'Select Pane',
+        submenu: arrows.map(([key, dir]) => ({
+          label: dir[0].toUpperCase() + dir.slice(1),
+          accelerator: navMod + key,
+          click: send('navigate', dir),
+        })),
+      },
+      {
+        label: 'Resize Pane',
+        submenu: arrows.map(([key, dir]) => ({
+          label: dir[0].toUpperCase() + dir.slice(1),
+          accelerator: resizeMod + key,
+          click: send('resize', dir),
+        })),
+      },
+      {type: 'separator'},
+      {
+        label: 'Layout',
+        submenu: presets.map(([n, label, rows, cols]) => ({
+          label,
+          accelerator: navMod + n,
+          click: send('preset', {rows, cols}),
+        })),
+      },
+    ],
+  };
+
+  // Reload drops every open session, so it has no accelerator and asks first.
+  const confirmReload = (ignoreCache) => async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const {response} = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Reload',
+      message: 'Tüm oturumlar kapanacak, emin misin?',
+      buttons: ['İptal', 'Yenile'],
+      defaultId: 0,
+      cancelId: 0,
+      icon: iconf,
+    });
+    if (response !== 1 || mainWindow.isDestroyed()) return;
+    if (ignoreCache) mainWindow.webContents.reloadIgnoringCache();
+    else mainWindow.webContents.reload();
+  };
+
+  const viewMenu = {
+    label: 'View',
+    submenu: [
+      {label: 'Reload', click: confirmReload(false)},
+      {label: 'Force Reload', click: confirmReload(true)},
+      {role: 'toggleDevTools'},
+      {type: 'separator'},
+      {role: 'resetZoom'},
+      {role: 'zoomIn'},
+      {role: 'zoomOut'},
+      {type: 'separator'},
+      {role: 'togglefullscreen'},
+    ],
+  };
+
+  const template = [
+    ...(isMac ? [{role: 'appMenu'}] : [{label: 'File', submenu: [{role: 'quit'}]}]),
+    {role: 'editMenu'},
+    paneMenu,
+    viewMenu,
+    {
+      label: 'Window',
+      submenu: [
+        {role: 'minimize'},
+        ...(isMac ? [{role: 'zoom'}, {type: 'separator'}, {role: 'front'}] : []),
+      ],
+    },
+    ...(isMac ? [] : [{label: 'Help', submenu: [{role: 'about'}]}]),
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 
 app.whenReady().then(() => {
 
@@ -114,6 +216,7 @@ app.whenReady().then(() => {
   });
 
 
+  buildAppMenu();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
