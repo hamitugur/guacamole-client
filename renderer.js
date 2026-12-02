@@ -258,13 +258,127 @@ window.addEventListener('DOMContentLoaded', async () => {
   const paneLayer = document.getElementById('pane-layer');
   let paneSeq = 0;
   let lastRects = {};
+  const dividerEls = [];
+
+  // Disable webview mouse capture while dragging (webviews swallow mouse
+  // events, so the drag would stall as soon as the cursor enters one).
+  function beginDrag(cursorClass, onMove) {
+    document.body.classList.add('resizing', cursorClass);
+    let raf = 0;
+    let lastEvent = null;
+    const move = (ev) => {
+      lastEvent = ev;
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          onMove(lastEvent);
+        });
+      }
+    };
+    const end = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', end);
+      window.removeEventListener('blur', end);
+      if (raf) cancelAnimationFrame(raf);
+      document.body.classList.remove('resizing', cursorClass);
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', end);
+    window.addEventListener('blur', end);
+  }
+
+  function startDividerDrag(e, d) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const tab = currentTab();
+    const startTree = tab.tree;
+    const horizontal = d.dir === 'row';
+    const start = horizontal ? e.clientX : e.clientY;
+    beginDrag(horizontal ? 'resizing-col' : 'resizing-row', (ev) => {
+      const pos = horizontal ? ev.clientX : ev.clientY;
+      // Always resize from the tree at drag start: no accumulated drift, and
+      // the minimum pane size clamp stays exact.
+      tab.tree = Layout.resize(startTree, d.splitPath, d.index, (pos - start) / d.length, {length: d.length});
+      applyLayout();
+    });
+  }
+
+  function renderDividers(dividers) {
+    const list = currentTab().zoomId ? [] : dividers;
+    while (dividerEls.length < list.length) {
+      const el = document.createElement('div');
+      el.addEventListener('mousedown', (e) => startDividerDrag(e, el._d));
+      el.addEventListener('dblclick', () => {
+        const tab = currentTab();
+        tab.tree = Layout.equalize(tab.tree, el._d.splitPath);
+        applyLayout();
+      });
+      paneLayer.appendChild(el);
+      dividerEls.push(el);
+    }
+    while (dividerEls.length > list.length) dividerEls.pop().remove();
+    list.forEach((d, i) => {
+      const el = dividerEls[i];
+      el._d = d;
+      el.className = 'divider divider-' + d.dir;
+      el.style.left = d.rect.x + 'px';
+      el.style.top = d.rect.y + 'px';
+      el.style.width = d.rect.width + 'px';
+      el.style.height = d.rect.height + 'px';
+    });
+  }
+
+  function applyPreset(rows, cols) {
+    const tab = currentTab();
+    const ids = Layout.paneIds(tab.tree);
+    if (!ids.length) return;
+    // Pure model change: wrappers only get new rectangles, no webview moves.
+    tab.tree = Layout.grid(rows, cols, ids);
+    tab.zoomId = null;
+    applyLayout();
+  }
+
+  document.querySelectorAll('#layout-presets button').forEach((b) => {
+    b.addEventListener('click', () => applyPreset(+b.dataset.rows, +b.dataset.cols));
+  });
+
+  document.getElementById('custom-layout').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const clamp = (v) => Math.max(1, Math.min(20, parseInt(v, 10) || 1));
+    const rows = clamp(document.getElementById('customRows').value);
+    const cols = clamp(document.getElementById('customCols').value);
+    document.getElementById('customRows').value = rows;
+    document.getElementById('customCols').value = cols;
+    applyPreset(rows, cols);
+  });
+
+  // ---------- sidebar: collapse + drag to resize ----------
+  document.getElementById('sidebarToggle').addEventListener('click', () => {
+    document.body.classList.toggle('sidebar-collapsed');
+    document.getElementById('sidebarToggle').blur();
+    // pane-layer's ResizeObserver recomputes the layout
+  });
+
+  document.getElementById('sidebar-resizer').addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const sidebar = document.getElementById('sidebar');
+    const left = sidebar.getBoundingClientRect().left;
+    beginDrag('resizing-col', (ev) => {
+      const max = Math.max(240, window.innerWidth * 0.6);
+      const width = Math.max(180, Math.min(max, ev.clientX - left));
+      document.documentElement.style.setProperty('--sidebar-w', width + 'px');
+    });
+  });
 
   function applyLayout() {
     const tab = currentTab();
     const w = paneLayer.clientWidth;
     const h = paneLayer.clientHeight;
     if (!w || !h) return;
-    lastRects = Layout.computeRects(tab.tree, w, h, GUTTER).panes;
+    const computed = Layout.computeRects(tab.tree, w, h, GUTTER);
+    lastRects = computed.panes;
+    renderDividers(computed.dividers);
     panes.forEach((p, id) => {
       let r = lastRects[id];
       if (!r) return;

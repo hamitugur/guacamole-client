@@ -110,7 +110,7 @@
     </div>
     <div class="col-md-12" id="main-container">
       <div class="row">
-        <div class="col-md-2">
+        <div class="col-md-2" id="sidebar">
           <div class="row" id="search_bar" >
             <div class="col-md-12">
               <h3>Connections</h3>
@@ -127,11 +127,25 @@
             <div class="col-md-12" id="tree" style="overflow: auto;"></div>
           </div>
         </div>
+        <div id="sidebar-resizer" title="Drag to resize"></div>
         <div class="col-md-10" id="webview-container">
-          <div class="row" id="pane-toolbar" style="text-align:right;">
-            <div class="col-md-12">
-              <button type="button" class="btn btn-success btn-md" id="writeButton"><i class="glyphicon glyphicon-play-circle"></i>Write all consoles</button>
+          <div id="pane-toolbar">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="sidebarToggle" title="Show / hide connections">&#9776;</button>
+            <div class="btn-group btn-group-sm" id="layout-presets" role="group" aria-label="Layouts">
+              <button type="button" class="btn btn-outline-secondary" data-rows="1" data-cols="2" title="1 row, 2 columns">1x2</button>
+              <button type="button" class="btn btn-outline-secondary" data-rows="2" data-cols="1" title="2 rows, 1 column">2x1</button>
+              <button type="button" class="btn btn-outline-secondary" data-rows="2" data-cols="2">2x2</button>
+              <button type="button" class="btn btn-outline-secondary" data-rows="2" data-cols="3">2x3</button>
+              <button type="button" class="btn btn-outline-secondary" data-rows="3" data-cols="3">3x3</button>
+              <button type="button" class="btn btn-outline-secondary" data-rows="3" data-cols="4">3x4</button>
             </div>
+            <form id="custom-layout" title="Custom rows x columns">
+              <input type="number" id="customRows" min="1" max="20" value="2" aria-label="Rows">
+              <span>&times;</span>
+              <input type="number" id="customCols" min="1" max="20" value="2" aria-label="Columns">
+              <button type="submit" class="btn btn-outline-secondary btn-sm">Apply</button>
+            </form>
+            <button type="button" class="btn btn-success btn-md" id="writeButton"><i class="glyphicon glyphicon-play-circle"></i>Write all consoles</button>
           </div>
           <div id="pane-layer"></div>
         </div>
