@@ -3,6 +3,14 @@ const {updateElectronApp, UpdateSourceType} = require('update-electron-app');
 const { sendEvent } = require('./analytics');
 
 const path = require('path');
+
+// Dev (npm start) must never share userData with the installed app:
+// electron-store config.json and the persist:guacamole session live there.
+// Must run before electron-store is imported and before app 'ready'.
+if (!app.isPackaged) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'guacamole-client-dev'));
+}
+
 const https = require('https');
 const axios = require('axios');
 
@@ -65,11 +73,15 @@ autoUpdater.on('error', (message) => {
   });
 })
 
-app.dock.setIcon(iconf);
+if (process.platform === 'darwin' && app.dock) {
+  app.dock.setIcon(iconf);
+}
 
-(async () => {
+let store;
+const storeReady = (async () => {
   const {default: Store} = await import('electron-store');
   store = new Store();
+  return store;
 })();
 
 async function createWindow() {
@@ -146,10 +158,12 @@ ipcMain.handle('get-connection-groups', async (_, tokens) => {
 });
 
 ipcMain.handle('store-get', async (event, key) => {
+  await storeReady;
   return store.get(key);
 });
 
 ipcMain.handle('store-set', async (event, key, value) => {
+  await storeReady;
   store.set(key, value);
 });
 
@@ -164,6 +178,7 @@ ipcMain.handle('popup', async (event, data) => {
 });
 
 ipcMain.handle('store-delete', async (event, key) => {
+  await storeReady;
   store.delete(key);
 });
 ipcMain.handle('key-event', async (event, data) => {
@@ -196,7 +211,7 @@ ipcMain.handle('key-event', async (event, data) => {
 
 
 ipcMain.handle('send-a-event', async (event, key) => {
-
+  await storeReady;
   let user_id = store.get('client_id');
   let user = store.get('username');
   if (!user_id) {
