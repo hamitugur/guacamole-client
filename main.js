@@ -1,4 +1,5 @@
-const {app, BrowserWindow, ipcMain,ipcRenderer, webContents, dialog, autoUpdater, Menu} = require('electron');
+const {app, BrowserWindow, ipcMain,ipcRenderer, webContents, dialog, autoUpdater, Menu, clipboard} = require('electron');
+const {eventsFor, textToEvents, inputSig, acceleratorSig} = require('./broadcast-keys');
 const {updateElectronApp, UpdateSourceType} = require('update-electron-app');
 const { sendEvent } = require('./analytics');
 
@@ -126,6 +127,8 @@ function buildAppMenu() {
       {label: 'Split Horizontally', accelerator: 'CmdOrCtrl+Shift+D', click: send('split', 'col')},
       {label: 'Close Pane', accelerator: 'CmdOrCtrl+W', click: send('close-pane')},
       {label: 'Toggle Full Screen Pane', accelerator: 'CmdOrCtrl+Shift+Enter', click: send('toggle-zoom')},
+      // Not Ctrl+Shift+I off macOS: that is Toggle Developer Tools there.
+      {label: 'Toggle Broadcast', accelerator: isMac ? 'Cmd+Shift+I' : 'Ctrl+Alt+B', click: send('toggle-broadcast')},
       {type: 'separator'},
       {
         label: 'Select Pane',
@@ -201,8 +204,107 @@ function buildAppMenu() {
     },
     ...(isMac ? [] : [{label: 'Help', submenu: [{role: 'about'}]}]),
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  const menu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(menu);
+
+  // Remember every accelerator so broadcast never replays app shortcuts.
+  appShortcuts.clear();
+  const collect = (items) => items.forEach((item) => {
+    if (item.accelerator) appShortcuts.add(acceleratorSig(String(item.accelerator), isMac));
+    if (item.submenu) collect(item.submenu.items);
+  });
+  collect(menu.items);
 }
+
+// ---------- broadcast: replay keystrokes of a selected pane into the others ----------
+// The renderer owns the selection and sends it as webContents ids
+// ('broadcast-state'). Keys are caught in the main process with the source
+// webview's `before-input-event`, so they work no matter where focus is, and
+// replayed with sendInputEvent (no script injection).
+
+const appShortcuts = new Set();
+const broadcast = {enabled: false, ids: new Set()};
+const INJECT_TTL = 300; // ms
+let injected = []; // markers of events we sent ourselves (loop guard)
+const PASTE_MAX = 20000;
+
+ipcMain.on('broadcast-state', (event, state) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
+  broadcast.enabled = !!(state && state.enabled);
+  broadcast.ids = new Set(Array.isArray(state && state.ids) ? state.ids.filter(Number.isInteger) : []);
+});
+
+function broadcastTargets(excludeId) {
+  const out = [];
+  for (const id of broadcast.ids) {
+    if (id === excludeId) continue;
+    const target = webContents.fromId(id);
+    if (target && !target.isDestroyed() && target.getType() === 'webview') out.push(target);
+  }
+  return out;
+}
+
+function inject(target, ev) {
+  if (ev.type === 'keyDown' || ev.type === 'keyUp') {
+    injected.push({sig: `${target.id}|${ev.type}|${ev.keyCode}`, t: Date.now()});
+  }
+  target.sendInputEvent(ev);
+}
+
+// True if this input is one of our own injected events coming back.
+function isInjectedEcho(wc, input) {
+  const now = Date.now();
+  injected = injected.filter((m) => now - m.t < INJECT_TTL);
+  const first = eventsFor(input)[0];
+  if (!first) return false;
+  const sig = `${wc.id}|${first.type}|${first.keyCode}`;
+  const i = injected.findIndex((m) => m.sig === sig);
+  if (i < 0) return false;
+  injected.splice(i, 1);
+  return true;
+}
+
+function isPasteShortcut(input) {
+  if (String(input.key).toLowerCase() !== 'v' || input.alt) return false;
+  return process.platform === 'darwin' ? (input.meta && !input.control) : (input.control && !input.meta);
+}
+
+// Experimental: type the clipboard text into every selected pane.
+async function pasteToSelected(sourceId) {
+  const text = clipboard.readText().slice(0, PASTE_MAX);
+  if (!text) return;
+  const events = textToEvents(text);
+  const targets = [webContents.fromId(sourceId), ...broadcastTargets(sourceId)]
+    .filter((t) => t && !t.isDestroyed());
+  for (let i = 0; i < events.length; i++) {
+    for (const t of targets) if (!t.isDestroyed()) inject(t, events[i]);
+    if (i % 100 === 99) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+app.on('web-contents-created', (_, wc) => {
+  if (wc.getType() !== 'webview') return;
+  wc.on('before-input-event', (event, input) => {
+    if (!broadcast.enabled || !broadcast.ids.has(wc.id)) return;
+    if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
+    if (isInjectedEcho(wc, input)) return;
+
+    if (isPasteShortcut(input)) {
+      event.preventDefault();
+      if (input.type === 'keyDown') pasteToSelected(wc.id);
+      return;
+    }
+    if (process.platform === 'darwin' && input.meta) return; // Cmd+... are app/OS shortcuts
+    if (appShortcuts.has(inputSig(input))) return;
+
+    const events = eventsFor(input);
+    if (!events.length) return;
+    // The source webview handles the key itself (no preventDefault).
+    for (const target of broadcastTargets(wc.id)) {
+      for (const ev of events) inject(target, ev);
+    }
+  });
+});
 
 
 app.whenReady().then(() => {
@@ -284,34 +386,6 @@ ipcMain.handle('store-delete', async (event, key) => {
   await storeReady;
   store.delete(key);
 });
-ipcMain.handle('key-event', async (event, data) => {
-  webContents.getAllWebContents().forEach(wc => {
-    if (wc.getType() === 'webview') {
-      if (data.metaKey && data.key.toLowerCase() === "v") {
-        wc.sendInputEvent({
-          type: 'mouseDown',
-          button: 'left',
-          x: 200,
-          y: 200
-        });
-      } else {
-        wc.executeJavaScript(`
-                    document.dispatchEvent(new KeyboardEvent('${data.type}', {
-                        key: '${data.key}',
-                        code: '${data.code}',
-                        keyCode: ${data.keyCode},
-                        which: ${data.which},
-                        ctrlKey: ${data.ctrlKey},
-                        shiftKey: ${data.shiftKey},
-                        altKey: ${data.altKey},
-                        metaKey: ${data.metaKey}
-                    }));
-                `);
-      }
-    }
-  });
-});
-
 
 ipcMain.handle('send-a-event', async (event, key) => {
   await storeReady;

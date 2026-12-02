@@ -15,8 +15,35 @@
   margin-bottom: 4px;
 }
 
-#pane-toolbar #writeButton {
+#broadcast-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
+}
+
+/* Broadcast selection: orange frame (dashed while the mode is off). */
+.pane.pane-broadcast {
+  border-color: #ff8c00;
+  border-style: dashed;
+}
+
+body.broadcast-on .pane.pane-broadcast {
+  border-style: solid;
+}
+
+/* Selected + focused: frame stays orange, the blue title bar shows focus. */
+.pane.pane-focused.pane-broadcast {
+  border-color: #ff8c00;
+}
+
+.pane.pane-broadcast .pane-header {
+  background: #8a4b00;
+}
+
+.pane-btn-broadcast.active {
+  background: #ff8c00;
+  color: #000;
 }
 
 #custom-layout {

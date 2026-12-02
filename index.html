@@ -145,7 +145,11 @@
               <input type="number" id="customCols" min="1" max="20" value="2" aria-label="Columns">
               <button type="submit" class="btn btn-outline-secondary btn-sm">Apply</button>
             </form>
-            <button type="button" class="btn btn-success btn-md" id="writeButton"><i class="glyphicon glyphicon-play-circle"></i>Write all consoles</button>
+            <div id="broadcast-controls">
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="broadcastSelectAll" title="Add every pane to the broadcast selection">Tümünü seç</button>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="broadcastClear" title="Empty the broadcast selection">Seçimi temizle</button>
+              <button type="button" class="btn btn-success btn-md" id="writeButton"><i class="glyphicon glyphicon-play-circle"></i>Broadcast: 0/0</button>
+            </div>
           </div>
           <div id="pane-layer"></div>
         </div>

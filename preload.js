@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   storeGet: (key) => ipcRenderer.invoke('store-get', key),
   storeSet: (key, value) => ipcRenderer.invoke('store-set', key, value),
   storeDelete: (key) => ipcRenderer.invoke('store-delete', key),
-  keyEvent: (data) => ipcRenderer.invoke('key-event', data),
+  broadcastState: (state) => ipcRenderer.send('broadcast-state', state),
   popUp: (data) => ipcRenderer.invoke('popup', data),
   sendAEvent: () => ipcRenderer.invoke('send-a-event'),
   onAppCommand: (callback) => ipcRenderer.on('app-command', (_, cmd, arg) => callback(cmd, arg))

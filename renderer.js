@@ -1,7 +1,6 @@
 window.addEventListener('DOMContentLoaded', async () => {
   let token = '';
   let menu_array = [];
-  let write_all = false;
   let tree_listener_active = false;
   let GUACAMOLE_URL = (await window.electronAPI.storeGet('url')) || 'http://localhost:8080/guacamole';
   let GUACAMOLE_TYPE = (await window.electronAPI.storeGet('type')) || 'mysql';
@@ -53,67 +52,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  document.getElementById('writeButton').addEventListener("click", (e) => {
-    write_all = !write_all;
-    change_button();
+  // Broadcast (write to several panes) is implemented in the main process
+  // (before-input-event + sendInputEvent); the renderer only owns the
+  // selection and reports it, see "broadcast" below.
+  document.getElementById('writeButton').addEventListener("click", () => toggleBroadcast());
+  document.getElementById('broadcastSelectAll').addEventListener("click", () => {
+    selectAllBroadcast();
   });
-
-  function change_button() {
-    const button = document.getElementById('writeButton');
-    button.blur();
-    button.classList.remove('active');
-    if (write_all) {
-      button.innerHTML='<i class="glyphicon glyphicon-pause"></i>Write selected console';
-      button.className = "btn btn-danger";
-
-    } else {
-      button.innerHTML='<i class="glyphicon glyphicon-play-circle"></i>Write all consoles';
-      button.className = "btn btn-success";
-    }
-  }
-
-  document.addEventListener('keydown', async (event) => {
-    if (event.metaKey && event.shiftKey && event.key.toLowerCase() === 'i') {
-      event.preventDefault();
-      write_all = !write_all;
-      change_button();
-    } else {
-      if (event.key === 'Tab') {
-        event.preventDefault();
-      }
-      if (write_all) {
-        await window.electronAPI.keyEvent({
-          type: 'keydown',
-          key: event.key,
-          code: event.code,
-          keyCode: event.keyCode,
-          which: event.which,
-          ctrlKey: event.ctrlKey,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey,
-          metaKey: event.metaKey
-        });
-        event.preventDefault();
-      }
-
-    }
-  });
-
-  document.addEventListener('keyup', async (event) => {
-    if (write_all) {
-      await window.electronAPI.keyEvent({
-        type: 'keyup',
-        key: event.key,
-        code: event.code,
-        keyCode: event.keyCode,
-        which: event.which,
-        ctrlKey: event.ctrlKey,
-        shiftKey: event.shiftKey,
-        altKey: event.altKey,
-        metaKey: event.metaKey
-      });
-      event.preventDefault();
-    }
+  document.getElementById('broadcastClear').addEventListener("click", () => {
+    clearBroadcastSelection();
   });
 
   document.getElementById('login-form').addEventListener('submit', async (e) => {
@@ -515,6 +462,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     p.el.remove();
     panes.delete(id);
+    broadcast.selected.delete(id); // closed panes leave the selection
+    updateBroadcastUI();
     applyLayout();
   }
 
@@ -568,9 +517,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     title.textContent = connection.text;
     title.title = connection.text;
     header.appendChild(title);
-    // Broadcast toggle: placeholder until Stage 6.
-    const bcast = paneButton('pane-btn-broadcast', 'glyphicon glyphicon-signal', 'Broadcast (coming soon)', () => {});
-    bcast.disabled = true;
+    // Broadcast selection toggle (Alt+click on the title bar does the same).
+    const bcast = paneButton('pane-btn-broadcast', 'glyphicon glyphicon-signal',
+      'Include in broadcast', () => toggleBroadcastSelection(paneId));
     header.appendChild(bcast);
     header.appendChild(paneButton('pane-btn-zoom', 'glyphicon glyphicon-resize-full', 'Full screen / restore', () => toggleZoom(paneId)));
     header.appendChild(paneButton('pane-btn-close', '×', 'Close', () => closePane(paneId)));
@@ -586,19 +535,30 @@ window.addEventListener('DOMContentLoaded', async () => {
     webview.setAttribute('disablewebsecurity', 'on');
 
     header.addEventListener('mousedown', (e) => {
+      if (e.altKey && e.button === 0) { // Alt+click: add/remove from broadcast
+        e.preventDefault();
+        toggleBroadcastSelection(paneId);
+        return;
+      }
       // Keyboard focus goes to the webview only once the drag ends: while the
       // host document owns it, Esc can cancel the drag.
       startPaneDrag(e, paneId);
       setFocus(paneId);
     });
 
-    webview.addEventListener('focus', () => {
-      setFocus(paneId);
-      // Legacy behaviour (removed in Stage 6): focusing a webview ends broadcast.
-      if (write_all) {
-        write_all = false;
-        change_button();
+    webview.addEventListener('focus', () => setFocus(paneId));
+
+    // The guest's webContents id is what the main process needs to route
+    // broadcast keystrokes. Report it as soon as it exists.
+    webview.addEventListener('dom-ready', () => {
+      const p = panes.get(paneId);
+      if (!p || p.wcId) return;
+      try {
+        p.wcId = webview.getWebContentsId();
+      } catch (e) {
+        return;
       }
+      sendBroadcastState();
     });
 
     webview.addEventListener('did-fail-load', (e) => {
@@ -611,16 +571,76 @@ window.addEventListener('DOMContentLoaded', async () => {
     el.appendChild(header);
     el.appendChild(webview);
     paneLayer.appendChild(el);
-    panes.set(paneId, {el, webview, connection});
+    panes.set(paneId, {el, webview, connection, wcId: null, bcastBtn: bcast});
 
-    applyLayout();
+    applyLayout(); // new panes are NOT part of the broadcast selection
+    updateBroadcastUI();
+  }
+
+  // ---------- broadcast selection ----------
+  // Mode on/off + the set of selected panes. The renderer reports it to the
+  // main process (webContents ids), which replays the keystrokes.
+
+  const broadcast = {enabled: false, selected: new Set()};
+
+  function sendBroadcastState() {
+    const ids = [];
+    broadcast.selected.forEach((paneId) => {
+      const p = panes.get(paneId);
+      if (p && p.wcId) ids.push(p.wcId);
+    });
+    window.electronAPI.broadcastState({enabled: broadcast.enabled, ids});
+  }
+
+  function updateBroadcastUI() {
+    const button = document.getElementById('writeButton');
+    button.blur();
+    button.classList.remove('active');
+    const total = panes.size;
+    const count = broadcast.selected.size;
+    button.innerHTML = (broadcast.enabled
+      ? '<i class="glyphicon glyphicon-pause"></i>'
+      : '<i class="glyphicon glyphicon-play-circle"></i>') + `Broadcast: ${count}/${total}`;
+    button.className = broadcast.enabled ? 'btn btn-danger' : 'btn btn-success';
+    button.title = broadcast.enabled
+      ? 'Broadcast ON: typing in a selected pane goes to all selected panes'
+      : 'Broadcast OFF (selection is kept)';
+    document.body.classList.toggle('broadcast-on', broadcast.enabled);
+    panes.forEach((p, id) => {
+      const on = broadcast.selected.has(id);
+      p.el.classList.toggle('pane-broadcast', on);
+      p.bcastBtn.classList.toggle('active', on);
+    });
+    sendBroadcastState();
+  }
+
+  function toggleBroadcast() {
+    broadcast.enabled = !broadcast.enabled;
+    updateBroadcastUI();
+  }
+
+  function toggleBroadcastSelection(paneId) {
+    if (!panes.has(paneId)) return;
+    if (broadcast.selected.has(paneId)) broadcast.selected.delete(paneId);
+    else broadcast.selected.add(paneId);
+    updateBroadcastUI();
+  }
+
+  function selectAllBroadcast() {
+    panes.forEach((p, id) => broadcast.selected.add(id));
+    updateBroadcastUI();
+  }
+
+  function clearBroadcastSelection() {
+    broadcast.selected.clear();
+    updateBroadcastUI();
   }
 
   // ---------- application shortcuts (menu accelerators, see main.js) ----------
 
   function focusPaneWebview(id) {
     const p = panes.get(id);
-    if (p && !write_all) {
+    if (p) {
       try { p.webview.focus(); } catch (e) { /* not ready yet */ }
     }
   }
@@ -698,6 +718,9 @@ window.addEventListener('DOMContentLoaded', async () => {
           closePane(tab.focusId);
           if (tab.focusId) focusPaneWebview(tab.focusId);
         }
+        break;
+      case 'toggle-broadcast':
+        toggleBroadcast();
         break;
       case 'toggle-zoom':
         if (tab.focusId) toggleZoom(tab.focusId);
