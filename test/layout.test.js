@@ -376,6 +376,20 @@ test('neighbor across uneven rows (3 on top, 1 below)', () => {
   assert.strictEqual(L.neighbor(t2, r2, 'b', 'down'), null);
 });
 
+// ---------- mapPaneIds ----------
+
+test('mapPaneIds renames panes, keeps shape and ratios, does not mutate', () => {
+  let t = L.grid(2, 2, ['a', 'b', 'c']);
+  t = L.resize(t, [], 0, 0.1);
+  const snap = JSON.stringify(t);
+  const m = L.mapPaneIds(t, (id) => 'x-' + id);
+  assert.deepStrictEqual(L.paneIds(m), ['x-a', 'x-b', 'x-c']);
+  assert.deepStrictEqual(m.sizes, t.sizes);
+  assert.strictEqual(JSON.stringify(t), snap);
+  assert.strictEqual(L.mapPaneIds(null, (i) => i), null);
+  assert.throws(() => L.mapPaneIds(t, () => 'same'));
+});
+
 // ---------- dropTarget / dropRect ----------
 
 test('dropTarget zones: center, edges, corners, gutter', () => {

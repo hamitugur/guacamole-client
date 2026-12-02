@@ -7,6 +7,61 @@
   height: 94vh;
 }
 
+#webview-container {
+  position: relative; /* anchor for the layouts panel */
+}
+
+/* "Restore last layout" offer shown after login */
+#restore-banner {
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 4px 8px;
+  background: #fff8e1;
+  border: 1px solid #ffe08a;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+#restore-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Named layouts drop-down panel */
+#layouts-panel {
+  position: absolute;
+  top: 42px;
+  left: 15px;
+  z-index: 30;
+  width: 340px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--border-color, #dee2e6);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+.layouts-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.layouts-row:last-child {
+  margin-bottom: 0;
+}
+
+.layouts-row .form-control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 #pane-toolbar {
   flex: 0 0 auto;
   display: flex;

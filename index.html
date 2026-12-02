@@ -130,6 +130,7 @@
         <div class="col-md-10" id="webview-container">
           <div id="pane-toolbar">
             <button type="button" class="btn btn-outline-secondary btn-sm" id="sidebarToggle" title="Show / hide connections">&#9776;</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="layoutsButton" title="Save / load named layouts">Layouts</button>
             <button type="button" class="btn btn-primary btn-sm" id="autoTileButton" title="Auto-tile is ON: panes are kept in a balanced grid">Auto</button>
             <div class="btn-group btn-group-sm" id="layout-presets" role="group" aria-label="Layouts">
               <button type="button" class="btn btn-outline-secondary" data-rows="1" data-cols="2" title="1 row, 2 columns">1x2</button>
@@ -149,6 +150,25 @@
               <button type="button" class="btn btn-outline-secondary btn-sm" id="broadcastSelectAll" title="Add every pane to the broadcast selection">Tümünü seç</button>
               <button type="button" class="btn btn-outline-secondary btn-sm" id="broadcastClear" title="Empty the broadcast selection">Seçimi temizle</button>
               <button type="button" class="btn btn-success btn-md" id="writeButton"><i class="glyphicon glyphicon-play-circle"></i>Broadcast: 0/0</button>
+            </div>
+          </div>
+          <div id="restore-banner" style="display:none">
+            <span id="restore-text"></span>
+            <button type="button" class="btn btn-primary btn-sm" id="restoreLayoutButton">Son düzeni geri yükle</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="restoreDismissButton">Kapat</button>
+          </div>
+          <div id="layouts-panel" style="display:none">
+            <div class="layouts-row">
+              <input type="text" class="form-control form-control-sm" id="layoutName" maxlength="60" placeholder="Düzen adı (ör. prod 3x3)">
+              <button type="button" class="btn btn-success btn-sm" id="layoutSaveButton">Kaydet</button>
+            </div>
+            <div class="layouts-row">
+              <select class="form-control form-control-sm" id="layoutSelect"></select>
+              <button type="button" class="btn btn-primary btn-sm" id="layoutLoadButton">Yükle</button>
+              <button type="button" class="btn btn-outline-danger btn-sm" id="layoutDeleteButton">Sil</button>
+            </div>
+            <div class="layouts-row">
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="layoutRestoreLastButton">Son düzeni geri yükle</button>
             </div>
           </div>
           <div id="pane-layer"></div>

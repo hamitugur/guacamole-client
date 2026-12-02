@@ -181,6 +181,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
       setScrollableHeight();
       showLoading(false);
+      offerRestore();
     } catch (error) {
       showError(error.message);
       showLoading(false);
@@ -213,6 +214,8 @@ window.addEventListener('DOMContentLoaded', async () => {
   let lastRects = {};
   const dividerEls = [];
   let lastDividers = [];
+  let saveTimer = null; // debounced persistence, see "persistence" below
+  let lastSavedJson = '';
 
   // Disable webview mouse capture while dragging (webviews swallow mouse
   // events, so the drag would stall as soon as the cursor enters one).
@@ -419,6 +422,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('sidebarToggle').addEventListener('click', () => {
     document.body.classList.toggle('sidebar-collapsed');
     document.getElementById('sidebarToggle').blur();
+    scheduleSave();
     // pane-layer's ResizeObserver recomputes the layout
   });
 
@@ -439,6 +443,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const max = Math.max(120, window.innerWidth - 300);
     const width = Math.max(120, Math.min(max, px));
     document.documentElement.style.setProperty('--sidebar-w', width + 'px');
+    scheduleSave();
   }
 
   // Shrinking the window must not leave the sidebar wider than the limit.
@@ -479,6 +484,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       p.el.classList.toggle('pane-focused', id === tab.focusId);
       p.el.classList.toggle('pane-zoomed', id === tab.zoomId);
     });
+    scheduleSave();
   }
 
   new ResizeObserver(() => applyLayout()).observe(paneLayer);
@@ -559,7 +565,15 @@ window.addEventListener('DOMContentLoaded', async () => {
       tab.tree = Layout.pane(paneId);
     }
     tab.focusId = paneId;
+    hideRestoreBanner();
+    createPane(paneId, connection);
+    applyLayout(); // new panes are NOT part of the broadcast selection
+    updateBroadcastUI();
+  }
 
+  // Builds the wrapper + webview and appends it. The layout model, layout
+  // application and broadcast UI are the caller's job.
+  function createPane(paneId, connection) {
     const el = document.createElement('div');
     el.className = 'pane';
     el.id = paneId;
@@ -626,9 +640,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     el.appendChild(webview);
     paneLayer.appendChild(el);
     panes.set(paneId, {el, webview, connection, wcId: null, bcastBtn: bcast});
-
-    applyLayout(); // new panes are NOT part of the broadcast selection
-    updateBroadcastUI();
   }
 
   // ---------- broadcast selection ----------
@@ -666,6 +677,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       p.bcastBtn.classList.toggle('active', on);
     });
     sendBroadcastState();
+    scheduleSave();
   }
 
   function toggleBroadcast() {
@@ -790,6 +802,229 @@ window.addEventListener('DOMContentLoaded', async () => {
         break;
     }
   });
+
+  // ---------- persistence: last layout, sidebar, named layouts ----------
+  // Saved in electron-store through the existing store IPC. The layout is only
+  // OFFERED back after login (never auto-opened: that could start many
+  // RDP sessions unasked). The last non-empty layout is kept: closing every
+  // pane does not erase it.
+
+  const SAVE_DELAY = 500;
+
+  // Plain, JSON-safe description of the current layout.
+  function snapshotLayout() {
+    const tab = currentTab();
+    if (!tab.tree) return null;
+    const connections = {};
+    Layout.paneIds(tab.tree).forEach((id) => {
+      const c = panes.get(id).connection;
+      connections[id] = {identifier: c.identifier, text: c.text};
+    });
+    return {
+      version: 1,
+      tree: tab.tree,
+      panes: connections,
+      autoTile: !!tab.autoTile,
+      broadcast: Array.from(broadcast.selected).filter((id) => panes.has(id)),
+    };
+  }
+
+  function sidebarState() {
+    const w = parseFloat(document.documentElement.style.getPropertyValue('--sidebar-w'));
+    return {width: w > 0 ? w : null, collapsed: document.body.classList.contains('sidebar-collapsed')};
+  }
+
+  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSave, SAVE_DELAY);
+  }
+
+  async function flushSave() {
+    clearTimeout(saveTimer);
+    const layout = snapshotLayout();
+    const sidebar = sidebarState();
+    const json = JSON.stringify({layout, sidebar});
+    if (json === lastSavedJson) return;
+    lastSavedJson = json;
+    try {
+      if (layout) await window.electronAPI.storeSet('layout_last', layout);
+      await window.electronAPI.storeSet('ui_sidebar', sidebar);
+    } catch (e) {
+      console.error('Saving layout failed:', e);
+    }
+  }
+
+  window.addEventListener('beforeunload', () => { flushSave(); });
+
+  function closeAllPanes() {
+    const tab = currentTab();
+    panes.forEach((p) => p.el.remove());
+    panes.clear();
+    broadcast.selected.clear();
+    tab.tree = null;
+    tab.focusId = null;
+    tab.zoomId = null;
+  }
+
+  // Rebuilds panes from a saved layout (fresh pane ids; the webviews are new
+  // sessions, there is nothing to move). Returns true on success.
+  function restoreLayout(layout) {
+    let tree;
+    try {
+      tree = Layout.deserialize(layout && layout.tree);
+      const ids = Layout.paneIds(tree);
+      if (!ids.length) throw new Error('no panes');
+      ids.forEach((id) => {
+        const c = layout.panes && layout.panes[id];
+        if (!c || typeof c.identifier !== 'string' || typeof c.text !== 'string') {
+          throw new Error('missing connection for a pane');
+        }
+      });
+    } catch (e) {
+      showError('Kayıtlı düzen geçersiz: ' + e.message);
+      return false;
+    }
+    if (panes.size && !confirm('Açık tüm pane\'ler kapatılacak ve oturumları kesilecek. Devam edilsin mi?')) {
+      return false;
+    }
+
+    closeAllPanes();
+    const tab = currentTab();
+    const idMap = {};
+    Layout.paneIds(tree).forEach((id) => { idMap[id] = `pane-${++paneSeq}`; });
+    tab.tree = Layout.mapPaneIds(tree, (id) => idMap[id]);
+    Layout.paneIds(tree).forEach((id) => createPane(idMap[id], layout.panes[id]));
+    setAutoTile(!!layout.autoTile);
+    tab.focusId = Layout.paneIds(tab.tree)[0];
+    (Array.isArray(layout.broadcast) ? layout.broadcast : []).forEach((id) => {
+      if (idMap[id]) broadcast.selected.add(idMap[id]);
+    });
+    hideRestoreBanner();
+    applyLayout();
+    updateBroadcastUI();
+    return true;
+  }
+
+  // -- restore offer after login --
+  const restoreBanner = document.getElementById('restore-banner');
+  let offeredLayout = null;
+
+  function hideRestoreBanner() {
+    restoreBanner.style.display = 'none';
+    offeredLayout = null;
+  }
+
+  async function offerRestore() {
+    try {
+      if (panes.size) return;
+      const layout = await window.electronAPI.storeGet('layout_last');
+      if (!layout || !layout.tree) return;
+      const names = Object.values(layout.panes || {}).map((c) => c.text);
+      if (!names.length) return;
+      offeredLayout = layout;
+      document.getElementById('restore-text').textContent =
+        `Son düzen: ${names.length} pane (${names.slice(0, 4).join(', ')}${names.length > 4 ? ', …' : ''})`;
+      restoreBanner.style.display = 'flex';
+    } catch (e) {
+      console.error('Reading last layout failed:', e);
+    }
+  }
+
+  document.getElementById('restoreLayoutButton').addEventListener('click', () => {
+    if (offeredLayout) restoreLayout(offeredLayout);
+  });
+  document.getElementById('restoreDismissButton').addEventListener('click', hideRestoreBanner);
+
+  // -- named layouts: stored as [{name, layout}] --
+  const layoutsPanel = document.getElementById('layouts-panel');
+  const layoutSelect = document.getElementById('layoutSelect');
+
+  async function getNamedLayouts() {
+    const list = await window.electronAPI.storeGet('layouts_named');
+    return Array.isArray(list) ? list : [];
+  }
+
+  async function refreshLayoutSelect(selectName) {
+    const list = await getNamedLayouts();
+    layoutSelect.innerHTML = '';
+    list.forEach((item) => {
+      const opt = document.createElement('option');
+      opt.value = item.name;
+      opt.textContent = item.name;
+      layoutSelect.appendChild(opt);
+    });
+    if (selectName) layoutSelect.value = selectName;
+  }
+
+  document.getElementById('layoutsButton').addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const open = layoutsPanel.style.display !== 'none';
+    layoutsPanel.style.display = open ? 'none' : 'block';
+    if (!open) await refreshLayoutSelect();
+  });
+  layoutsPanel.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', () => { layoutsPanel.style.display = 'none'; });
+
+  document.getElementById('layoutSaveButton').addEventListener('click', async () => {
+    const input = document.getElementById('layoutName');
+    const name = input.value.trim().slice(0, 60);
+    if (!name) {
+      showError('Düzen için bir ad yaz.');
+      return;
+    }
+    const layout = snapshotLayout();
+    if (!layout) {
+      showError('Kaydedilecek açık pane yok.');
+      return;
+    }
+    const list = await getNamedLayouts();
+    const existing = list.findIndex((item) => item.name === name);
+    if (existing >= 0) {
+      if (!confirm(`"${name}" zaten var. Üzerine yazılsın mı?`)) return;
+      list[existing] = {name, layout};
+    } else {
+      list.push({name, layout});
+    }
+    await window.electronAPI.storeSet('layouts_named', list);
+    input.value = '';
+    await refreshLayoutSelect(name);
+  });
+
+  document.getElementById('layoutLoadButton').addEventListener('click', async () => {
+    const list = await getNamedLayouts();
+    const item = list.find((i) => i.name === layoutSelect.value);
+    if (item && restoreLayout(item.layout)) layoutsPanel.style.display = 'none';
+  });
+
+  document.getElementById('layoutDeleteButton').addEventListener('click', async () => {
+    const name = layoutSelect.value;
+    if (!name || !confirm(`"${name}" silinsin mi?`)) return;
+    const list = (await getNamedLayouts()).filter((i) => i.name !== name);
+    await window.electronAPI.storeSet('layouts_named', list);
+    await refreshLayoutSelect();
+  });
+
+  document.getElementById('layoutRestoreLastButton').addEventListener('click', async () => {
+    const layout = await window.electronAPI.storeGet('layout_last');
+    if (!layout) {
+      showError('Kayıtlı son düzen yok.');
+      return;
+    }
+    if (restoreLayout(layout)) layoutsPanel.style.display = 'none';
+  });
+
+  // Sidebar width / collapsed state are plain UI preferences: applied at start.
+  (async () => {
+    try {
+      const s = await window.electronAPI.storeGet('ui_sidebar');
+      if (s && typeof s === 'object') {
+        if (typeof s.width === 'number') setSidebarWidth(s.width);
+        if (s.collapsed) document.body.classList.add('sidebar-collapsed');
+      }
+    } catch (e) {
+      console.error('Reading sidebar state failed:', e);
+    }
+  })();
 
   function showLoading(show) {
     document.getElementById('loading').style.display = show ? 'flex' : 'none';

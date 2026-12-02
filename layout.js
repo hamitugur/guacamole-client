@@ -414,6 +414,22 @@
     return best.id;
   }
 
+  /** Copy of the tree with every pane id replaced by fn(id) (must stay unique). */
+  function mapPaneIds(tree, fn) {
+    if (tree === null) return null;
+    const seen = new Set();
+    const walk = (n) => {
+      if (n.type === 'pane') {
+        const id = String(fn(n.id));
+        if (seen.has(id)) throw new Error('duplicate pane id after mapping: ' + id);
+        seen.add(id);
+        return { type: 'pane', id };
+      }
+      return { type: 'split', dir: n.dir, children: n.children.map(walk), sizes: n.sizes.slice() };
+    };
+    return walk(tree);
+  }
+
   // ---------- drag & drop helpers ----------
 
   /**
@@ -501,6 +517,7 @@
     grid,
     computeRects,
     neighbor,
+    mapPaneIds,
     dropTarget,
     dropRect,
     validate,
