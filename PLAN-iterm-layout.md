@@ -46,6 +46,13 @@ Saf JavaScript modülü, DOM'a ve Electron'a bağımlı değil; hem renderer'da 
 ## Aşamalar
 
 ### Aşama 0 — Hazırlık ve hata düzeltmeleri
+0. **Kurulu uygulamayı koru (ilk iş, her şeyden önce):** Kullanıcının makinesinde paketlenmiş guacamole-client kurulu ve günlük işte kullanılıyor. Geliştirme sürümü (`npm start`) aynı `productName` ile çalıştığı için aynı `userData` klasörünü (`~/Library/Application Support/guacamole-client`: electron-store `config.json` + `persist:guacamole` webview oturumu) paylaşıyor. `main.js`'in en başında, `electron-store` import edilmeden ve `app.whenReady()`'den önce:
+   ```js
+   if (!app.isPackaged) {
+     app.setPath('userData', path.join(app.getPath('appData'), 'guacamole-client-dev'));
+   }
+   ```
+   Böylece geliştirme sürümü ayrı ayar/oturum klasörü kullanır; kurulu uygulamanın kayıtlı bilgileri ve oturumları hiç değişmez. Bu değişiklik yapılıp doğrulanmadan uygulama `npm start` ile tekrar açılmaz. Ayrıca: `tools/install.sh` asla çalıştırılmaz, `/Applications` altına hiçbir şey yazılmaz, `npm run make/publish` çalıştırılmaz.
 1. `main.js:68` `app.dock.setIcon(iconf)` → `if (process.platform === 'darwin' && app.dock) ...`. Linux/Windows'ta açılışta çöküyor.
 2. `store` global ve tanımsız (`let` yok) ve async import ile yarış durumu var: IPC handler'ları store hazır olmadan çağrılabilir. Bir `storeReady` promise'i oluştur, handler'larda `await` et.
 3. `index.html` `node_modules/jquery` kullanıyor ama `jquery` `package.json`'da yok (jsTree'nin bağımlılığından geliyor). Açıkça `dependencies`'e ekle.
