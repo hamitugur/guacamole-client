@@ -137,6 +137,7 @@ window.addEventListener('DOMContentLoaded', async () => {
             'id': prefix + conn.identifier,
             'parent': prefix_group + group.identifier,
             'identifier': conn.identifier,
+            'protocol': typeof conn.protocol === 'string' ? conn.protocol : undefined,
             'text': conn.name,
             'a_attr': {'title': conn.name},
             "type": "file"
@@ -624,6 +625,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     const bcast = paneButton('pane-btn-broadcast', 'glyphicon glyphicon-signal',
       'Include in broadcast', () => toggleBroadcastSelection(paneId));
     header.appendChild(bcast);
+    // Appears when the text size changed after this pane connected.
+    const reloadBtn = paneButton('pane-btn-reload', '↻',
+      'Yazı boyutu değişti: yeni boyut için yeniden bağlan', () => reloadPane(paneId));
+    header.appendChild(reloadBtn);
     header.appendChild(paneButton('pane-btn-zoom', 'glyphicon glyphicon-resize-full', 'Full screen / restore', () => toggleZoom(paneId)));
     header.appendChild(paneButton('pane-btn-close', '×', 'Close', () => closePane(paneId)));
 
@@ -653,7 +658,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     // broadcast keystrokes. Report it as soon as it exists.
     webview.addEventListener('dom-ready', () => {
       const p = panes.get(paneId);
-      if (!p || p.wcId) return;
+      if (!p) return;
+      applyTextZoom(webview);
+      if (p.wcId) return;
       try {
         p.wcId = webview.getWebContentsId();
       } catch (e) {
@@ -674,7 +681,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     el.appendChild(header);
     el.appendChild(webview);
     paneLayer.appendChild(el);
-    panes.set(paneId, {el, webview, connection, wcId: null, bcastBtn: bcast});
+    panes.set(paneId, {el, webview, connection, wcId: null, bcastBtn: bcast, reloadBtn, loadedZoom: textZoom});
   }
 
   // ---------- broadcast selection ----------
@@ -683,13 +690,30 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const broadcast = {enabled: false, selected: new Set()};
 
+  // Text terminals paste Guacamole's clipboard on right-click; RDP/VNC would
+  // get a real right-click on the remote desktop, so ⌘V stays untouched there.
+  const RIGHT_CLICK_PASTE = new Set(['ssh', 'telnet', 'kubernetes']);
+
+  // Protocol of a pane's connection, always from the current connection tree
+  // (never from a saved layout: the server side may have changed it).
+  function protocolOf(connection) {
+    const node = connection && menu_array.find((n) => n.id === 'conn_' + connection.identifier);
+    return node && typeof node.protocol === 'string' ? node.protocol : null;
+  }
+
+  function isRightClickPaste(p) {
+    return RIGHT_CLICK_PASTE.has(protocolOf(p.connection));
+  }
+
   function sendBroadcastState() {
     const ids = [];
     broadcast.selected.forEach((paneId) => {
       const p = panes.get(paneId);
       if (p && p.wcId) ids.push(p.wcId);
     });
-    window.electronAPI.broadcastState({enabled: broadcast.enabled, ids});
+    const rightClickPaste = [];
+    panes.forEach((p) => { if (p.wcId && isRightClickPaste(p)) rightClickPaste.push(p.wcId); });
+    window.electronAPI.broadcastState({enabled: broadcast.enabled, ids, rightClickPaste});
   }
 
   function updateBroadcastUI() {
@@ -838,8 +862,83 @@ window.addEventListener('DOMContentLoaded', async () => {
       case 'close-all':
         confirmCloseAll();
         break;
+      case 'text-zoom':
+        setTextZoom(arg === 0 ? TextZoom.DEFAULT : TextZoom.step(textZoom, arg));
+        break;
+      case 'paste-right-click':
+        rightClickPane(arg);
+        break;
     }
   });
+
+  // ---------- terminal text size (webview zoom) ----------
+  // One value for every pane; saved as 'ui_zoom'. Applied with setZoomFactor
+  // (no reload, no DOM moves) and again on each pane's dom-ready.
+  let textZoom = TextZoom.DEFAULT;
+
+  function applyTextZoom(webview) {
+    try {
+      webview.setZoomFactor(textZoom);
+    } catch (e) {
+      // not attached yet: dom-ready applies it
+    }
+  }
+
+  function setTextZoom(z, save = true) {
+    if (!TextZoom.isValid(z)) return;
+    textZoom = z;
+    panes.forEach((p) => {
+      applyTextZoom(p.webview);
+      updateReloadButton(p);
+    });
+    document.getElementById('textZoomButton').textContent = TextZoom.label(z);
+    if (save) {
+      window.electronAPI.storeSet('ui_zoom', z).catch((e) => console.error('Saving text size failed:', e));
+    }
+  }
+
+  // Guacamole sizes its display when it connects, so a pane opened with another
+  // text size shows the new one only after reconnecting. Never automatic.
+  function updateReloadButton(p) {
+    p.reloadBtn.classList.toggle('visible', p.loadedZoom !== textZoom);
+  }
+
+  function reloadPane(paneId) {
+    const p = panes.get(paneId);
+    if (!p) return;
+    if (!confirm('Bu pane\'in oturumu kesilip yeniden bağlanacak. Devam edilsin mi?')) return;
+    p.loadedZoom = textZoom;
+    updateReloadButton(p);
+    p.webview.reload(); // same element, same place: no DOM move
+  }
+
+  document.getElementById('textZoomButton').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    setTextZoom(TextZoom.DEFAULT);
+  });
+
+  (async () => {
+    try {
+      setTextZoom(await window.electronAPI.storeGet('ui_zoom'), false);
+    } catch (e) {
+      console.error('Reading text size failed:', e);
+    }
+  })();
+
+  // ⌘V without broadcast (macOS): Guacamole's terminal pastes its own
+  // clipboard on right-click. The main process has already checked the
+  // clipboard and asked about multi-line text; no text comes through here.
+  function rightClickPane(wcId) {
+    for (const p of panes.values()) {
+      if (p.wcId !== wcId || !isRightClickPaste(p)) continue;
+      const x = Math.max(0, Math.floor(p.webview.clientWidth / 2));
+      const y = Math.max(0, Math.floor(p.webview.clientHeight / 2));
+      p.webview.focus();
+      p.webview.sendInputEvent({type: 'mouseDown', x, y, button: 'right', clickCount: 1});
+      p.webview.sendInputEvent({type: 'mouseUp', x, y, button: 'right', clickCount: 1});
+      return;
+    }
+  }
 
   // ---------- persistence: last layout, sidebar, named layouts ----------
   // Saved in electron-store through the existing store IPC. The layout is only

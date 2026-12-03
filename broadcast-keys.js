@@ -44,12 +44,33 @@ function modifiersOf(input) {
 }
 
 /**
+ * Modifiers for an event that just types character `c`.
+ *
+ * sendInputEvent maps a one-character keyCode through a US layout: 'A'
+ * becomes the A key WITHOUT Shift (DOM key 'a'), while '@', '!', '"' ... get
+ * Shift added automatically. So an uppercase ASCII letter needs an explicit
+ * Shift, otherwise the target sees keydown 'a' and its before-input-event
+ * reports key 'a' — which neither matches the injected keyCode 'A' (main.js
+ * loop guard misses the echo and every pane re-broadcasts an extra 'a') nor
+ * lets Guacamole release the right keysym on keyup.
+ * Everything else gets no modifier: the produced character already carries
+ * the effect of Shift / Option / AltGr, and an extra Shift on a key Electron
+ * cannot map (ç, Ş, İ ...) would stay pressed in Guacamole.
+ */
+function textModifiers(c) {
+  return c >= 'A' && c <= 'Z' ? ['shift'] : [];
+}
+
+/**
  * Events to replay for one before-input-event `input`
  * ({type:'keyDown'|'keyUp', key, shift, control, alt, meta}).
  * A printable keyDown becomes keyDown + char (like a real keystroke);
  * keyUp stays a single keyUp. Returns [] for events that must not be replayed.
+ * `platform` (default process.platform) decides what Alt means: on macOS
+ * Option+key types a character (Turkish Q: Option+Q = '@'), elsewhere Alt+key
+ * is a shortcut and Ctrl+Alt+key is AltGr.
  */
-function eventsFor(input) {
+function eventsFor(input, platform = process.platform) {
   if (!input || (input.type !== 'keyDown' && input.type !== 'keyUp')) return [];
   const k = input.key;
   if (typeof k !== 'string' || k === '' || MODIFIER_KEYS.has(k)) return [];
@@ -70,13 +91,21 @@ function eventsFor(input) {
     return [];
   }
 
-  const modifiers = modifiersOf(input);
+  let modifiers = modifiersOf(input);
+  let typesText = false;
+  if (text !== null && !input.meta) {
+    if (!input.control && !input.alt) typesText = true; // plain / Shift+key
+    else if (input.alt && !input.control && platform === 'darwin') typesText = true; // Option char
+    else if (input.alt && input.control && platform !== 'darwin' && !/^[a-z]$/i.test(k)) typesText = true; // AltGr char
+  }
+  if (typesText) modifiers = textModifiers(text);
+
   if (input.type === 'keyUp') return [{ type: 'keyUp', keyCode, modifiers }];
 
   const out = [{ type: 'keyDown', keyCode, modifiers }];
-  // Ctrl+<key> / Cmd+<key> are shortcuts, not text. Ctrl+Alt together is
-  // AltGr on Windows (e.g. '@' on a Turkish keyboard) and does produce text.
-  const shortcut = input.meta || (input.control && !input.alt);
+  // Ctrl+<key> / Cmd+<key> are shortcuts, not text; Alt+<key> off macOS
+  // (e.g. Alt+B in bash) keeps its char with Alt, as before.
+  const shortcut = input.meta || (input.control && !typesText);
   if (text !== null && !shortcut) out.push({ type: 'char', keyCode: text, modifiers });
   return out;
 }

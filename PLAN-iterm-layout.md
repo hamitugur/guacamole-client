@@ -131,6 +131,28 @@ Teknik tasarım:
    - Kapatınca broadcast modu kapanır ve seçim boşalır, sayaç 0/0 olur, zoom sıfırlanır, Auto açılır.
    - Hiçbir webview DOM'da taşınmaz; yalnızca wrapper'lar kaldırılır.
 
+### Aşama 7c — broadcast karakter düzeltmesi, ⌘V, yazı boyutu, log klasörü
+1. **Broadcast karakter hatası (öncelikli, `keyboard-debugger`):** Broadcast'te ⌘V ile "Ahmet" yapıştırınca hedeflerde "aAhmet" çıkıyor (büyük harfle başlayan her kelimede, parolalarda da). Şüphe: `textToEvents` büyük harf için modifier'sız `keyDown(keyCode 'A')` + `char('A')` gönderiyor; Guacamole.Keyboard keydown'dan `a`, keypress'ten `A` üretiyor.
+   - Gerçek Guacamole.Keyboard (guacamole-common-js, devDependency için kullanıcıya sorulur) ile scratchpad'de geçici userData kullanan, yalnızca 127.0.0.1'e bağlanan bir Electron betiğinde yeniden üret; keysym'leri kaydet. Gerçek sunucuya bağlanılmaz.
+   - Kontrol listesi (hem yapıştırma `textToEvents` hem elle yazma `eventsFor`): a-z, A-Z, `ç ğ ı i ö ş ü Ç Ğ I İ Ö Ş Ü`, Shift simgeleri `! ' ^ + % & / ( ) = ? _ " < > ; : ,`, Option karakterleri `@ # $ { } [ ] | \ ~` (macOS Türkçe Q'daki gerçek `before-input-event` biçimiyle, `alt: true`), boşluk, Tab, Enter, Backspace, Ctrl+C/D/L/U.
+   - Beklenen: hedefteki keysym dizisi kaynağınkiyle birebir aynı; fazladan, eksik ya da çift karakter yok; Option ile üretilen karakter hedefe Alt+karakter olarak gitmez.
+   - `broadcast-keys.js` düzeltilir, her durum için birim testi eklenir. Plan B (executeJavaScript ile dispatch) gerekirse önce kullanıcıya sorulur.
+2. **⌘V ile yapıştırma (broadcast kapalıyken, yalnızca macOS):** Guacamole SSH terminali tarayıcı paste'ini kullanmıyor; sağ tıkla Guacamole panosundan yapıştırıyor.
+   - Odaktaki webview'da ⌘V yakalanınca `preventDefault`, webview'a `sendInputEvent` ile sağ tık (mouseDown + mouseUp, `button: 'right'`, `clickCount: 1`, pane'in ortası). Windows/Linux'ta Ctrl+V'ye dokunulmaz.
+   - Önce `clipboard.readText()`: boşsa hiçbir şey yapılmaz. Birden fazla satır varsa (sondaki tek `\n` hariç) onay: "Panodaki metin N satır. Yapıştırılırsa her satır komut olarak çalışabilir. Devam edilsin mi?" Varsayılan düğme "İptal".
+   - Ana penceredeki form alanlarında Edit → Paste çalışmaya devam eder.
+   - Broadcast açıkken `pasteToSelected` kalır (1. maddedeki düzeltmeyle), aynı çok satır onayı burada da olur.
+   - Sağ tık işe yaramazsa tuşla yazmaya geçilmez; kullanıcıya söylenir.
+   - (İnceleme sonrası) Sağ tık yalnızca SSH/telnet/kubernetes pane'lerinde; RDP/VNC'de ⌘V eskisi gibi uzak tarafa gider. Kontrol karakteri (Tab ve satır sonu hariç) içeren metin de onay ister. Satır sonu içeren her metin onay ister: tek satır + sondaki Enter için "Panodaki metin Enter ile bitiyor; yapıştırılınca hemen çalışır. Devam edilsin mi?" (varsayılan "İptal"); hem ⌘V sağ tık yolunda hem broadcast yapıştırmada. Dialog sonrası pano değiştiyse yapıştırılmaz. Bilinen sınır: kontrol yerel panoya bakar, Guacamole kendi pano kopyasını yapıştırır.
+3. **Terminal yazı boyutu:** Standart Zoom In/Out webview'lara etki etmiyor.
+   - View menüsünde "Yazıyı küçült" (⌘-), "Yazıyı büyüt" (⌘= ve ⌘+), "Yazı boyutunu sıfırla" (⌘0); standart zoomIn/zoomOut/resetZoom rolleri kalkar. Ana pencere arayüzü zoom'lanmaz.
+   - Tüm pane'lerin webview'larına `setZoomFactor` ile aynı değer. Adımlar: 0.5, 0.6, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5. Yeni pane'ler bu değerle açılır (dom-ready).
+   - Değer `ui_zoom` olarak kaydedilir (RENDERER_KEYS); yalnızca listedeki sayılar kabul edilir, varsayılan 1.0.
+   - Araç çubuğunda gösterge: "Yazı %80".
+   - Webview yeniden yüklenmez, DOM'da taşınmaz. Kısayollar broadcast'te iletilmez (appShortcuts).
+   - (Sonradan) Yazı boyutu yeni bağlantılarda geçerli; gösterge ipucu bunu söyler. Zoom değişince açık pane'lerin başlığında "↻" çıkar; tıklanınca onay sorulur ve yalnızca o webview yeniden yüklenir (otomatik yeniden bağlanma yok, DOM'da taşıma yok).
+4. **Log klasörü:** `app.isPackaged` false iken electron-log ayrı dev klasörüne yazar (`log.transports.file.resolvePathFn`, ör. `~/Library/Logs/guacamole-client-dev/main.log`). Paketli sürümde değişiklik yok. Loglarda tuş, pano içeriği, parola veya token olmadığı tekrar doğrulanır.
+
 ### Aşama 8 — Güvenlik sertleştirme (kullanıcı kararlarıyla)
 Kullanıcı bu istemciyle prod sunuculara bağlanıyor. Kural: **istemciden yalnızca Guacamole sunucusuna ve aşağıda açıkça izin verilen iki adrese veri çıkar.**
 
@@ -180,7 +202,7 @@ Amaç: Claude, gerçek sunucuya ve gerçek parolaya dokunmadan uygulamayı gerç
 2. **Sahte Guacamole sunucusu** (`test/e2e/fake-guacamole.js`, Node `http`, `127.0.0.1` rastgele port):
    - `POST /api/tokens`: sabit test kullanıcı/parola ile token döner, yanlış parolada 403. Gövde URL-encoded olarak çözülür ve özel karakterli parola doğrulanır.
    - `GET /api/session/data/mysql/connectionGroups/ROOT/tree`: birkaç grup ve yaklaşık 12 bağlantı.
-   - `/#/client/...` sayfası: bağlantı adını gösterir. `keydown`, `keypress` ve `keyup` olaylarını tam bilgisiyle kaydeder (key, code, keyCode, which, charCode, altKey, ctrlKey, metaKey, shiftKey, sıra numarası). Bunun yanında, gerçek Guacamole'ün yaptığı gibi bir gizli textarea'ya düşen metni de tutar. Test kodu kayıtları `window.__log` üzerinden okur.
+   - `/#/client/...` sayfası: bağlantı adını gösterir. Sahte sayfa gerçek `Guacamole.Keyboard`'u (guacamole-common-js) kullanır; ürettiği keysym'ler de kaydedilir. `keydown`, `keypress` ve `keyup` olaylarını tam bilgisiyle kaydeder (key, code, keyCode, which, charCode, altKey, ctrlKey, metaKey, shiftKey, sıra numarası). Bunun yanında, gerçek Guacamole'ün yaptığı gibi bir gizli textarea'ya düşen metni de tutar. Test kodu kayıtları `window.__log` üzerinden okur.
    - Sunucu, aldığı tüm istekleri kaydeder.
 3. **Test koşucusu** (`test/e2e/run.js`, `npm run e2e`): `_electron.launch` uygulamayı geçici bir userData klasörüyle açar (env değişkeni ile). Ne dev sürümün ne kurulu uygulamanın ayarlarına dokunulur. Senaryo:
    1. Giriş: yanlış parola hata vermeli, doğru parola ağacı açmalı. Özel karakterli parola: `p&ss+%=1çğİ`.

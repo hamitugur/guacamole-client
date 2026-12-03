@@ -5,6 +5,8 @@ const {createEgress, parseGuacUrl, githubReleasesUrl} = require('./egress');
 const {isNewer, shouldCheck, isSafeReleaseUrl} = require('./update-check');
 const {fingerprintOfPem, fromElectronFingerprint, addPin, decideUntrusted, rememberCaValidHost, hostInList, certFacts,
   normalizeHost} = require('./cert-pin');
+const TextZoom = require('./text-zoom');
+const {pasteWarning} = require('./paste-guard');
 
 const path = require('path');
 const crypto = require('crypto');
@@ -17,6 +19,13 @@ if (!app.isPackaged) {
 }
 
 const log = require('electron-log');
+// Dev logs go to their own folder (macOS: ~/Library/Logs/guacamole-client-dev/,
+// elsewhere <appData>/guacamole-client-dev/logs/), never into the installed
+// app's main.log. Packaged builds keep electron-log's default path.
+if (!app.isPackaged) {
+  log.transports.file.resolvePathFn = (vars) =>
+    path.join(vars.libraryTemplate.replace('{appName}', 'guacamole-client-dev'), vars.fileName);
+}
 const os_info = require('os');
 
 const nativeimage = require('electron').nativeImage;
@@ -579,7 +588,7 @@ handle('get-connection-groups', async () => {
 });
 
 // Only layout / UI state goes through the generic store API.
-const RENDERER_KEYS = new Set(['layout_last', 'ui_sidebar', 'layouts_named']);
+const RENDERER_KEYS = new Set(['layout_last', 'ui_sidebar', 'layouts_named', 'ui_zoom']);
 function checkKey(key) {
   if (!RENDERER_KEYS.has(key)) throw new Error('not allowed');
 }
@@ -587,11 +596,14 @@ function checkKey(key) {
 handle('store-get', async (_, key) => {
   checkKey(key);
   await storeReady;
-  return store.get(key);
+  const value = store.get(key);
+  if (key === 'ui_zoom' && !TextZoom.isValid(value)) return TextZoom.DEFAULT;
+  return value;
 });
 
 handle('store-set', async (_, key, value) => {
   checkKey(key);
+  if (key === 'ui_zoom' && !TextZoom.isValid(value)) throw new Error('invalid zoom');
   await storeReady;
   store.set(key, value);
 });
@@ -839,9 +851,13 @@ function buildAppMenu() {
       {label: 'Force Reload', click: confirmReload(true)},
       {role: 'toggleDevTools'},
       {type: 'separator'},
-      {role: 'resetZoom'},
-      {role: 'zoomIn'},
-      {role: 'zoomOut'},
+      // Terminal text size: zooms every pane's webview, never the app UI
+      // (the standard zoom roles only zoomed the main window).
+      {label: 'Yazıyı küçült', accelerator: 'CmdOrCtrl+-', click: send('text-zoom', -1)},
+      {label: 'Yazıyı büyüt', accelerator: 'CmdOrCtrl+=', click: send('text-zoom', 1)},
+      {label: 'Yazıyı büyüt', accelerator: 'CmdOrCtrl+Plus', click: send('text-zoom', 1),
+        visible: false, acceleratorWorksWhenHidden: true},
+      {label: 'Yazı boyutunu sıfırla', accelerator: 'CmdOrCtrl+0', click: send('text-zoom', 0)},
       {type: 'separator'},
       {role: 'togglefullscreen'},
       {type: 'separator'},
@@ -887,6 +903,9 @@ function buildAppMenu() {
 
 const appShortcuts = new Set();
 const broadcast = {enabled: false, ids: new Set()};
+// Webviews of text terminals (SSH/telnet/kubernetes): there ⌘V becomes a
+// right-click paste. Elsewhere (RDP/VNC) ⌘V is left alone.
+let rightClickPasteIds = new Set();
 const INJECT_TTL = 300; // ms
 let injected = []; // markers of events we sent ourselves (loop guard)
 const PASTE_MAX = 20000;
@@ -895,6 +914,8 @@ ipcMain.on('broadcast-state', (event, state) => {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
   broadcast.enabled = !!(state && state.enabled);
   broadcast.ids = new Set(Array.isArray(state && state.ids) ? state.ids.filter(Number.isInteger) : []);
+  rightClickPasteIds = new Set(Array.isArray(state && state.rightClickPaste)
+    ? state.rightClickPaste.filter(Number.isInteger) : []);
 });
 
 function broadcastTargets(excludeId) {
@@ -909,7 +930,12 @@ function broadcastTargets(excludeId) {
 
 function inject(target, ev) {
   if (ev.type === 'keyDown' || ev.type === 'keyUp') {
-    injected.push({sig: `${target.id}|${ev.type}|${ev.keyCode}`, t: Date.now()});
+    injected.push({
+      sig: `${target.id}|${ev.type}|${ev.keyCode}`,
+      // keys Electron cannot map (ç, Ş, İ ...) echo back with key ''
+      unmapped: `${target.id}|${ev.type}|${/^[^\x00-\x7f]$/u.test(ev.keyCode)}`,
+      t: Date.now(),
+    });
   }
   target.sendInputEvent(ev);
 }
@@ -918,6 +944,13 @@ function inject(target, ev) {
 function isInjectedEcho(wc, input) {
   const now = Date.now();
   injected = injected.filter((m) => now - m.t < INJECT_TTL);
+  if (input.key === '') {
+    // Echo of an unmappable key: use up its marker so it cannot later
+    // swallow a real press of the same character (never replayed anyway).
+    const j = injected.findIndex((m) => m.unmapped === `${wc.id}|${input.type}|true`);
+    if (j >= 0) injected.splice(j, 1);
+    return j >= 0;
+  }
   const first = eventsFor(input)[0];
   if (!first) return false;
   const sig = `${wc.id}|${first.type}|${first.keyCode}`;
@@ -932,16 +965,75 @@ function isPasteShortcut(input) {
   return process.platform === 'darwin' ? (input.meta && !input.control) : (input.control && !input.meta);
 }
 
-// Experimental: type the clipboard text into every selected pane.
-async function pasteToSelected(sourceId) {
-  const text = clipboard.readText().slice(0, PASTE_MAX);
-  if (!text) return;
+// Any line break (several lines, or one line ending with Enter) or control
+// characters: ask first (it may run as a command). Used by both the ⌘V
+// right-click path and broadcast paste. Cancel is the default button. The
+// clipboard text is never logged.
+async function confirmPaste(text) {
+  const question = pasteWarning(text);
+  if (!question) return true;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const {response} = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: 'Yapıştır',
+    message: question,
+    buttons: ['İptal', 'Yapıştır'],
+    defaultId: 0,
+    cancelId: 0,
+    icon: iconf,
+  });
+  return response === 1;
+}
+
+let pasteBusy = false; // one paste (and one dialog) at a time
+
+// ⌘V / paste shortcut caught in a webview. Broadcast on (and this pane
+// selected): type the text into every selected pane. Otherwise (macOS only):
+// Guacamole's terminal ignores the browser paste event but pastes its own
+// clipboard on right-click, so the renderer right-clicks the pane centre.
+// Known limit: the check sees the local clipboard; Guacamole pastes its own
+// copy of it, which it syncs from the local clipboard on focus (and which the
+// remote side can also set).
+async function handlePaste(wc, inBroadcast) {
+  if (pasteBusy) return;
+  pasteBusy = true;
+  try {
+    const text = clipboard.readText();
+    if (!text) return;
+    if (inBroadcast) {
+      await pasteToSelected(wc.id, text);
+      return;
+    }
+    if (!(await confirmPaste(text))) return;
+    // Paste only what was shown: abort if the clipboard changed meanwhile.
+    if (clipboard.readText() !== text) return;
+    if (wc.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('app-command', 'paste-right-click', wc.id);
+  } finally {
+    pasteBusy = false;
+  }
+}
+
+// Type the clipboard text into every selected pane.
+async function pasteToSelected(sourceId, clipText) {
+  const text = clipText.slice(0, PASTE_MAX);
+  if (!(await confirmPaste(text))) return;
   const events = textToEvents(text);
-  const targets = [webContents.fromId(sourceId), ...broadcastTargets(sourceId)]
-    .filter((t) => t && !t.isDestroyed());
+  let targets = [];
+  let sinceYield = 0;
   for (let i = 0; i < events.length; i++) {
+    // The selection may change during the dialog or a long paste: re-check
+    // at the start and at every yield; deselected panes get nothing more.
+    // Yields happen only right after a keyUp, so no key is left pressed.
+    if (i === 0 || (sinceYield >= 100 && events[i - 1].type === 'keyUp')) {
+      if (i > 0) await new Promise((resolve) => setImmediate(resolve));
+      sinceYield = 0;
+      if (!broadcast.enabled || !broadcast.ids.has(sourceId)) return;
+      targets = [webContents.fromId(sourceId), ...broadcastTargets(sourceId)]
+        .filter((t) => t && !t.isDestroyed() && broadcast.ids.has(t.id));
+    }
     for (const t of targets) if (!t.isDestroyed()) inject(t, events[i]);
-    if (i % 100 === 99) await new Promise((resolve) => setImmediate(resolve));
+    sinceYield++;
   }
 }
 
@@ -963,15 +1055,21 @@ app.on('web-contents-created', (_, wc) => {
     }
   });
   wc.on('before-input-event', (event, input) => {
-    if (!broadcast.enabled || !broadcast.ids.has(wc.id)) return;
     if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
-    if (isInjectedEcho(wc, input)) return;
+    const inBroadcast = broadcast.enabled && broadcast.ids.has(wc.id);
 
-    if (isPasteShortcut(input)) {
+    // Paste shortcut: in broadcast always ours; otherwise only ⌘V on macOS in
+    // a text terminal (right-click paste). Ctrl+V off macOS and ⌘V in RDP/VNC
+    // go to the remote side as before.
+    const rightClick = process.platform === 'darwin' && rightClickPasteIds.has(wc.id);
+    if (isPasteShortcut(input) && (inBroadcast || rightClick)) {
       event.preventDefault();
-      if (input.type === 'keyDown') pasteToSelected(wc.id);
+      if (input.type === 'keyDown' && !input.isAutoRepeat) handlePaste(wc, inBroadcast);
       return;
     }
+
+    if (!inBroadcast) return;
+    if (isInjectedEcho(wc, input)) return;
     if (process.platform === 'darwin' && input.meta) return; // Cmd+... are app/OS shortcuts
     if (appShortcuts.has(inputSig(input))) return;
 

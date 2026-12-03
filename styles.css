@@ -325,6 +325,17 @@ body.dragging-pane * {
   font-size: 18px;
 }
 
+/* Shown when the text size changed after this pane connected. */
+.pane-btn-reload {
+  display: none;
+  font-size: 14px;
+  color: #ffc107;
+}
+
+.pane-btn-reload.visible {
+  display: inline-block;
+}
+
 .pane-webview {
   flex: 1 1 auto;
   min-height: 0;
