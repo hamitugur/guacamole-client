@@ -41,7 +41,7 @@ Saf JavaScript modülü, DOM'a ve Electron'a bağımlı değil; hem renderer'da 
 
 - `layout.js` için Node'un yerleşik test koşucusu: `test/layout.test.js`, `package.json`'a `"test": "node --test"`. Ek bağımlılık ekleme.
 - Kapsam: split/remove/resize/equalize/swap/moveToEdge/grid, `computeRects` toplamlarının kapsayıcıyı tam doldurması (yuvarlama boşluğu yok), minimum boyut sınırı, serialize round-trip.
-- Arayüz davranışları için her aşama sonunda kullanıcıya manuel test listesi ver. (İstenirse sonradan Playwright `_electron` ile smoke test eklenebilir; şimdilik ekleme.)
+- Arayüz davranışları için her aşama sonunda kullanıcıya manuel test listesi ver. Uçtan uca otomatik test Aşama 9'da.
 
 ## Aşamalar
 
@@ -119,14 +119,105 @@ Teknik tasarım:
 - Girişten sonra "Son düzeni geri yükle" seçeneği sun (otomatik açma değil; çok sayıda RDP oturumunu kendiliğinden açmak istenmeyebilir).
 - İsimli yerleşim kaydetme/yükleme (ör. "prod 3x3") — basit bir liste yeterli.
 
+### Aşama 7b — düzen düzeltmeleri
+1. **Spiral açılma:** Auto-tile kapalıyken ağaçtan bağlantı açınca odaktaki pane bölünüyor; art arda açılışta spiral oluşuyor.
+   - Auto'yu neyin kapattığını tespit et. Geri yüklenen düzende `autoTile` alanı yoksa (eski kayıt) `setAutoTile(!!layout.autoTile)` Auto'yu kapatıyor; alan yoksa `true` kabul edilir.
+   - Bölücü sürüklemede Auto'yu kapatmak ve boyutlandırmaya başlamak için en az 4 piksellik eşik olur; düz tıklama ya da 1-2 piksel kayma Auto'yu kapatmaz. Pane sürükle-bırakta da eşik vardır (5 px, zaten mevcut).
+   - Auto kapalıyken ağaçtan açılan bağlantı odaktaki pane'i değil, **alanı en büyük pane'i** uzun kenarı yönünde böler. ⌘D / ⌘⇧D (`forcedDir`) değişmez, odaktaki pane'i bölmeye devam eder.
+   - Auto düğmesinin açık/kapalı hâli net ayırt edilir (açıkken dolu renk, kapalıyken belirgin farklı görünüm ve "Auto: kapalı" yazısı).
+2. **Tümünü kapat:**
+   - Araç çubuğunda "Tümünü kapat" düğmesi, View menüsünde "Tüm pane'leri kapat" (⌘⌥W / Ctrl+Alt+W).
+   - Mevcut `closeAllPanes()` kullanılır. Önce onay: "N pane kapatılacak ve oturumları kesilecek. Devam edilsin mi?" Pane yoksa hiçbir şey yapılmaz.
+   - Kapatınca broadcast modu kapanır ve seçim boşalır, sayaç 0/0 olur, zoom sıfırlanır, Auto açılır.
+   - Hiçbir webview DOM'da taşınmaz; yalnızca wrapper'lar kaldırılır.
+
+### Aşama 8 — Güvenlik sertleştirme (kullanıcı kararlarıyla)
+Kullanıcı bu istemciyle prod sunuculara bağlanıyor. Kural: **istemciden yalnızca Guacamole sunucusuna ve aşağıda açıkça izin verilen iki adrese veri çıkar.**
+
+1. **Analytics ŞİMDİLİK KALIYOR** (kullanıcı kararı). Davranışı değiştirme. Ama:
+   - `axios` yerine Electron `net.fetch` ile gönder (ağ kilidinden geçsin).
+   - Ağ kilidinde yalnızca `https://www.google-analytics.com/mp/collect` için istisna olsun.
+   - Gönderilen alanlar aynı kalsın (event `app_start`; app_version, os, client, user, hostname, platform, release, arch). Gönderim hatası sessizce loglansın.
+   - Kodun başına, neyin gönderildiğini anlatan kısa bir yorum ekle. İleride kapatmak için `ANALYTICS_ENABLED` sabiti koy (şimdilik `true`).
+2. **Güncelleme kontrolü: haftada bir, yalnızca uyarı.**
+   - `update-electron-app` ve Squirrel `autoUpdater` kullanımını kaldır (paket kaldırmak için kullanıcıya sor).
+   - Yerine kendi küçük kontrolün gelsin: yalnızca paketlenmiş uygulamada (`app.isPackaged`). Son kontrol zamanı store'da tutulur. Açılışta ve 24 saatte bir zamanlayıcıyla bakılır; son kontrol 7 günden eskiyse `net.fetch('https://api.github.com/repos/<REPO>/releases/latest')` çağrılır. `<REPO>` bir sabit olsun (varsayılan `hamitugur/guacamole-client`).
+   - `tag_name` (baştaki `v` atılarak) `app.getVersion()` ile semver olarak karşılaştırılır. **Yalnızca gerçekten daha yeni sürüm varsa** "Yeni sürüm vX.Y.Z mevcut" dialog'u gösterilir. Düğmeler: "Sürüm sayfasını aç" (`shell.openExternal(html_url)`, yalnızca `https://github.com/` ile başlıyorsa) ve "Daha sonra". Aynı sürüm için kullanıcı "Daha sonra" dediyse bir dahaki haftalık kontrole kadar tekrar sorulmaz.
+   - **Hiçbir hata (ağ yok, VPN değişti, 403/404, rate limit, zaman aşımı) dialog göstermez**, yalnızca loglanır. Mevcut kodda `autoUpdater.on('error')` her hatada "Please install the new version" dialog'u gösteriyor; VPN'e girip çıkınca çıkan yanlış "güncelleme var" uyarısının sebebi bu. Bu davranış tamamen kalkacak.
+   - `curl ... | sudo bash` öneren metin tamamen kaldırılır. Otomatik indirme ve kurulum yok.
+   - Saf yardımcıları (`isNewer(a, b)`, `shouldCheck(lastCheck, now)`) `update-check.js` içine koy ve birim testlerini yaz: `v1.0.10 > 1.0.9`, eşit sürüm, ön sürüm etiketleri, bozuk etiket.
+3. **Ağ kilidi (egress allowlist):** `session.defaultSession` ve `session.fromPartition('persist:guacamole')` için `webRequest.onBeforeRequest` kurulur. Şunlar geçer:
+   - `file://` ve `devtools://`
+   - **Giriş formunda girilen Guacamole adresinin origin'i** (http/https ve ws/wss karşılığı)
+   - Yalnızca main süreçten yapılan iki istek: GA collect ve GitHub releases/latest. Renderer ve webview bu iki adrese gidemez.
+
+   Diğer her istek iptal edilir ve `electron-log` ile host adı loglanır (gövde ve başlık loglanmaz). İzinli origin main süreçte tutulur ve girişte ayarlanır; renderer'dan gelen değer `new URL()` ile doğrulanır. Ayrıca:
+   - `setWindowOpenHandler` ve webview `new-window` ile izinli origin dışına pencere açılması engellenir.
+   - `will-navigate` ile ana pencerenin `file://` dışına gitmesi engellenir.
+   - **Main süreçte Node `http/https` ve axios kullanımı kalmaz.** Bunlar ağ kilidini atlar; tüm istekler `net.fetch` ile yapılır. axios bağımlılığını kaldırmak için sor.
+   - View menüsüne "Engellenen bağlantıları göster" eklenir (son 100 engellenen host ve zamanı).
+   - Mantık saf `egress.js` modülünde olur ve birim testleri yazılır.
+4. **TLS doğrulamasını aç:** `rejectUnauthorized:false` kalkar. Giriş ve API çağrıları main süreçte `net.fetch` ile yapılır (Chromium ağ yığını, macOS Keychain'deki kurumsal CA'ları tanır).
+   - Sertifika doğrulanamazsa anlaşılır bir hata gösterilir: sebep, sertifikanın konusu, düzenleyeni ve SHA-256 parmak izi.
+   - **Self-signed sunucu için sertifika sabitleme (pinning):** Doğrulama başarısız olursa kullanıcıya "Bu sunucunun sertifikasına güven" seçeneği sunulur. Dialog'da parmak izi gösterilir ve kullanıcı onaylarsa o host için parmak izi store'a kaydedilir. Sonraki bağlantılarda `session.setCertificateVerifyProc` (her iki session için) ile **yalnızca o host ve o parmak izi** kabul edilir. Parmak izi değişirse bağlantı reddedilir ve "sertifika değişti" uyarısı gösterilir.
+   - Doğrulamayı genel olarak kapatan bir seçenek **eklenmez**.
+   - Webview'larda `certificate-error` için de aynı sabitleme kuralı geçerli; başka hiçbir durumda izin verilmez.
+5. **Giriş isteği:** gövde `URLSearchParams` ile oluşturulur (`&`, `+`, `%`, `=` ve Türkçe karakter içeren parolalar bozulmasın). Hata mesajlarında ve loglarda parola veya token asla yer almaz.
+6. **Parolayı şifreli sakla:**
+   - `safeStorage.encryptString` (macOS Keychain) ile şifrelenmiş hali saklanır. `safeStorage.isEncryptionAvailable()` false ise parola hiç kaydedilmez; kullanıcı adı ve URL kaydedilebilir.
+   - Açılışta düz metin `password` anahtarı varsa şifreliye çevrilip düz metin silinir.
+   - Parola renderer'a geri gönderilmez. Renderer'a yalnızca "kayıtlı parola var" bilgisi gider ve form alanında maske gösterilir. Kullanıcı yeni parola yazmazsa giriş main süreçte kayıtlı parola ile yapılır.
+   - "Kayıtlı parolayı sil" seçeneği eklenir.
+7. **Webview sertleştirme:**
+   - `disablewebsecurity` kaldırılır. `allowpopups` yalnızca gerekiyorsa kalır; açılan pencereler ağ kilidine tabi olur.
+   - Ana pencerede `enableRemoteModule` gibi etkisiz veya eski seçenekler temizlenir. `contextIsolation: true` ve `nodeIntegration: false` korunur. Mümkünse `sandbox: true` (preload'ın çalıştığını doğrula).
+8. Birim testleri: egress, update-check, sertifika sabitleme eşleme mantığı.
+
+### Aşama 9 — Uçtan uca (E2E) kullanıcı testi, sahte Guacamole ile
+Amaç: Claude, gerçek sunucuya ve gerçek parolaya dokunmadan uygulamayı gerçek kullanıcı gibi baştan sona test etsin. **Öncelik: broadcast'te Türkçe ve özel karakterler.** Kullanıcı çoklu pencerede bu karakterlerle sorun yaşadığını bildirdi.
+
+1. **Bağımlılık:** `playwright-core` devDependency olarak eklenir (Electron için tarayıcı indirmesi gerekmez). Eklemeden önce sor.
+2. **Sahte Guacamole sunucusu** (`test/e2e/fake-guacamole.js`, Node `http`, `127.0.0.1` rastgele port):
+   - `POST /api/tokens`: sabit test kullanıcı/parola ile token döner, yanlış parolada 403. Gövde URL-encoded olarak çözülür ve özel karakterli parola doğrulanır.
+   - `GET /api/session/data/mysql/connectionGroups/ROOT/tree`: birkaç grup ve yaklaşık 12 bağlantı.
+   - `/#/client/...` sayfası: bağlantı adını gösterir. `keydown`, `keypress` ve `keyup` olaylarını tam bilgisiyle kaydeder (key, code, keyCode, which, charCode, altKey, ctrlKey, metaKey, shiftKey, sıra numarası). Bunun yanında, gerçek Guacamole'ün yaptığı gibi bir gizli textarea'ya düşen metni de tutar. Test kodu kayıtları `window.__log` üzerinden okur.
+   - Sunucu, aldığı tüm istekleri kaydeder.
+3. **Test koşucusu** (`test/e2e/run.js`, `npm run e2e`): `_electron.launch` uygulamayı geçici bir userData klasörüyle açar (env değişkeni ile). Ne dev sürümün ne kurulu uygulamanın ayarlarına dokunulur. Senaryo:
+   1. Giriş: yanlış parola hata vermeli, doğru parola ağacı açmalı. Özel karakterli parola: `p&ss+%=1çğİ`.
+   2. Ağaç görünümü, arama ile filtreleme, glyphicon fontunun yüklenmesi.
+   3. Ağaçtan 1'den 6'ya kadar bağlantı aç. Auto-tile ızgarasını kontrol et (pane dikdörtgenlerini ölç). Oturum sayfalarının yeniden yüklenmediğini doğrula: sayfaya konan rastgele işaret korunmalı.
+   4. Bölücü sürükleme, çift tıkla eşitleme, hazır yerleşimler, sol menü genişliği ve daraltma.
+   5. Menü kısayolları: böl, gezin, boyutlandır, tam ekran, pane kapat. ⌘R'nin sayfayı yenilemediği.
+   6. Sürükle-bırak: ortaya bırakınca yer değiştirme (swap), kenara bırakınca taşıma (move).
+   7. **Broadcast — karakter matrisi.** 4 pane, tümü seçili, mod açık. Kaynak pane'e girdiler, **macOS Türkçe Q klavyenin gerçekte ürettiği `before-input-event` biçiminde** verilir:
+      - Küçük ve büyük Türkçe harfler: `ç Ç ğ Ğ ı I i İ ö Ö ş Ş ü Ü`
+      - Option ile üretilen karakterler (Türkçe Q Mac'te `@` Option+Q, `#` Option+3, `$` Option+4, `{ } [ ] | \ ~` vb.). Bunlar `alt: true` ile gelir.
+      - Shift ile üretilenler: `! ' ^ + % & / ( ) = ? _ " < > ; :`
+      - Ölü tuşlar (`^ ~ ´ \` ` ¨` ve ardından harf) ve Caps Lock açıkken yazım.
+      - Boşluk, Tab, Enter, Backspace, oklar, Esc, Ctrl+C, Ctrl+D, Ctrl+L, Ctrl+U.
+      - Hızlı yazım: 200 karakteri 1–2 ms aralıkla ver; sıranın bozulmadığını ve karakterlerin eksik veya çift olmadığını doğrula.
+      - Uzun karışık satır: `echo 'Ünlü İşçi: ğüşıöç ĞÜŞİÖÇ @#$ {a}[b] |\~ "x" 100%' && ls -la /tmp`
+
+      Her hedef pane'de sayfanın aldığı **metin**, kaynak pane'in aldığı metinle **birebir aynı** olmalı. Ek olarak, gerçek klavye olaylarıyla karşılaştırıldığında hedefte fazladan altKey, ctrlKey veya metaKey kalmamalı: Option ile üretilen bir karakter hedefe Alt+karakter olarak gitmemeli.
+
+      Bilinen şüpheliler: (a) Option ile üretilen karakterlerin `alt` modifier'ıyla iletilmesi, (b) ASCII olmayan karakterlerin `sendInputEvent` `keyCode`'u olarak verilmesi, (c) ölü tuşların (`key: 'Dead'`) düşmesi, (d) odakta olmayan webview'lara giden olayların kaybolması. Hata bulunursa `broadcast-keys.js` düzeltilir ve aynı girdiler için birim testleri eklenir. Gerekirse plan B: hedef webview'larda `executeJavaScript` ile olay dispatch edilir, veri `JSON.stringify` ile aktarılır.
+
+      Ayrıca: seçimden çıkarılan pane'e hiçbir şey gitmemeli; mod kapalıyken yalnızca odaktaki pane yazmalı. Yapıştırma: tek satır, çok satırlı ve Türkçe/özel karakterli metin.
+   8. Kalıcılık: düzeni kaydet, uygulamayı kapatıp aç, "Son düzeni geri yükle", isimli düzen kaydet, yükle, sil.
+   9. **Ağ kilidi:** Test boyunca sahte sunucu dışındaki her istek engellenmeli. Örneğin sahte sayfadan `https://example.com`'a yapılan fetch ve img istekleri engellenmeli; renderer ve webview GA veya GitHub'a gidememeli. Uygulamanın kendi yaptığı dış istekler yalnızca izinli iki adres olmalı. Testte analytics'e gerçek istek gitmesin: test modunda `ANALYTICS_ENABLED` env ile kapatılır ve yalnızca "gönderilecekti" kaydı tutulur.
+   10. Sertifika: sahte sunucunun self-signed HTTPS modu ile doğrulama hatası mesajı, sabitleme onayı ve parmak izi değişince red.
+4. Her adımda ekran görüntüsü `test-artifacts/` altına kaydedilir (bu klasörü gitignore'a ekle). Sonunda adım adım geçti/kaldı raporu yazdırılır; karakter matrisi için kaynak ve hedef metinleri yan yana gösterilir. Claude ekran görüntülerine bakıp görsel sorunları da raporlasın.
+5. Bilinen sınır: Sahte sayfa gerçek Guacamole'ün klavye işleyicisi değildir. E2E yeşil olduktan sonra kullanıcı gerçek sunucuda, boş VM'lerle, Aşama 9 raporundaki karakter satırıyla kısa bir kontrol yapacak.
+
 ## Kapsam dışı (şimdilik)
 
 - Sekmeler: yapılmayacak, ama modeli sekme başına bir ağaç tutulabilecek şekilde kur (`state = { tabs: [{ tree, ... }] }` benzeri).
-- Parolanın `electron-store`'da düz metin saklanması ve `rejectUnauthorized: false` — kullanıcı farkında, bu planda dokunma.
+- (Parola saklama ve TLS doğrulaması artık Aşama 8 kapsamında.)
 
 ## Genel kurallar
 
-- Mevcut çalışan davranışları (giriş, kayıtlı bilgiler, jsTree arama/yenile/daralt, otomatik güncelleme, analytics) bozma.
+- Mevcut çalışan davranışları (giriş, kayıtlı bilgiler, jsTree arama/yenile/daralt, analytics) bozma. (Otomatik güncelleme Aşama 8'de haftalık, yalnızca uyarı veren kontrole dönüşüyor.)
+- İstemciden Guacamole sunucusu ve Aşama 8'de açıkça izin verilen iki adres (GA collect, GitHub releases/latest — yalnızca main süreçten) dışında hiçbir yere ağ isteği yapılmaz; yeni kodda başka dış adres (CDN vb.) kullanılmaz.
 - Yeni bağımlılık eklemeden önce sor. Bootstrap/jQuery'yi bu iş için kaldırmaya çalışma.
 - Yeni stilleri `index.html` içindeki `<style>`'a dağıtmak yerine `styles.css` dosyasında topla.
 - Her aşama ayrı commit; mesajlar kısa ve ne yapıldığını anlatan.

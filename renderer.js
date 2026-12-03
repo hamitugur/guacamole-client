@@ -2,18 +2,47 @@ window.addEventListener('DOMContentLoaded', async () => {
   let token = '';
   let menu_array = [];
   let tree_listener_active = false;
-  let GUACAMOLE_URL = (await window.electronAPI.storeGet('url')) || 'http://localhost:8080/guacamole';
-  let GUACAMOLE_TYPE = (await window.electronAPI.storeGet('type')) || 'mysql';
-  let GUACAMOLE_USERNAME = (await window.electronAPI.storeGet('username')) || 'guacadmin';
-  let GUACAMOLE_PASSWORD = (await window.electronAPI.storeGet('password')) || 'guacadmin';
-  let GUACAMOLE_SAVE = (await window.electronAPI.storeGet('save')) || false;
-
+  // The saved password stays in the main process (encrypted); the page only
+  // learns whether there is one. An empty password field means "use it".
+  const loginInfo = await window.electronAPI.getLoginInfo();
+  let GUACAMOLE_URL = loginInfo.url || 'http://localhost:8080/guacamole';
+  let GUACAMOLE_TYPE = loginInfo.type || 'mysql';
 
   document.getElementById('url').value = GUACAMOLE_URL;
-  document.getElementById('username').value = GUACAMOLE_USERNAME;
-  document.getElementById('password').value = GUACAMOLE_PASSWORD;
+  document.getElementById('username').value = loginInfo.username || 'guacadmin';
+  document.getElementById('password').value = '';
   document.getElementById('type').value = GUACAMOLE_TYPE;
-  document.getElementById('save').checked = GUACAMOLE_SAVE;
+  document.getElementById('save').checked = !!loginInfo.save;
+  if (!loginInfo.canStorePassword) {
+    document.getElementById('passwordNote').textContent = 'Parola şifreli saklanamıyor; yalnızca adres ve kullanıcı adı kaydedilir.';
+  }
+  showSavedPassword(loginInfo.hasPassword);
+
+  // Warning only (no blocking): over plain http the password crosses the
+  // network unencrypted, unless the server is this machine.
+  function updateUrlNote() {
+    let note = '';
+    try {
+      const u = new URL(document.getElementById('url').value.trim());
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+      if (u.protocol === 'http:' && !local) {
+        note = 'Uyarı: bu adres şifresiz (http). Parolan ve oturum verilerin ağda açık metin gider; mümkünse https kullan.';
+      }
+    } catch (e) { /* incomplete URL while typing */ }
+    document.getElementById('urlNote').textContent = note;
+  }
+  document.getElementById('url').addEventListener('input', updateUrlNote);
+  updateUrlNote();
+
+  function showSavedPassword(has) {
+    document.getElementById('password').placeholder = has ? 'Kayıtlı parola kullanılacak (••••••)' : 'Password';
+    document.getElementById('clearPasswordButton').style.display = has ? '' : 'none';
+  }
+
+  document.getElementById('clearPasswordButton').addEventListener('click', async () => {
+    const r = await window.electronAPI.clearSavedPassword();
+    showSavedPassword(r.hasPassword);
+  });
 
   document.getElementById('login-container').style.display = 'grid';
   document.getElementById('main-container').style.display = 'none';
@@ -38,7 +67,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 
   document.getElementById('refreshButton').addEventListener("click", async () => {
-    await createMenu();
+    await createMenu(() => window.electronAPI.guacamoleRelogin());
   });
 
   document.getElementById('collapseButton').addEventListener("click", async (e) => {
@@ -66,23 +95,20 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
 
-    GUACAMOLE_USERNAME = document.getElementById('username').value;
-    GUACAMOLE_PASSWORD = document.getElementById('password').value;
-    GUACAMOLE_TYPE = document.getElementById('type').value;
-    GUACAMOLE_URL = document.getElementById('url').value;
-    GUACAMOLE_SAVE = document.getElementById('save').checked;
-
-
-    if (GUACAMOLE_SAVE) {
-      await window.electronAPI.storeSet('url', GUACAMOLE_URL);
-      await window.electronAPI.storeSet('username', GUACAMOLE_USERNAME);
-      await window.electronAPI.storeSet('password', GUACAMOLE_PASSWORD);
-      await window.electronAPI.storeSet('type', GUACAMOLE_TYPE);
-      await window.electronAPI.storeSet('save', GUACAMOLE_SAVE);
-    }
-
-
-    await createMenu();
+    const passwordInput = document.getElementById('password');
+    const credentials = {
+      url: document.getElementById('url').value,
+      username: document.getElementById('username').value,
+      password: passwordInput.value,
+      type: document.getElementById('type').value,
+      save: document.getElementById('save').checked,
+    };
+    passwordInput.value = '';
+    await createMenu(async () => {
+      const r = await window.electronAPI.guacamoleLogin(credentials);
+      showSavedPassword(r.hasPassword);
+      return r;
+    });
   });
 
   async function createMenuArray(obj, parent_name) {
@@ -121,20 +147,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  async function createMenu() {
+  // doLogin: () => Promise<{token, baseUrl}> (first login or relogin).
+  async function createMenu(doLogin) {
     try {
       showLoading(true);
-      token = await window.electronAPI.guacamoleLogin({
-        "url": GUACAMOLE_URL,
-        "type": GUACAMOLE_TYPE,
-        "username": GUACAMOLE_USERNAME,
-        "password": GUACAMOLE_PASSWORD
-      });
-
+      const result = await doLogin();
+      token = result.token;
+      GUACAMOLE_URL = result.baseUrl;
+      GUACAMOLE_TYPE = result.type;
 
       await window.electronAPI.sendAEvent();
 
-      let menu = await window.electronAPI.getConnectionGroups({"url": GUACAMOLE_URL, "type": GUACAMOLE_TYPE, token});
+      let menu = await window.electronAPI.getConnectionGroups();
       menu_array = [];
       await createMenuArray(menu[4], '#');
 
@@ -143,7 +167,11 @@ window.addEventListener('DOMContentLoaded', async () => {
 
       $('#tree').jstree({
         'core': {
-          'data': menu_array
+          'data': menu_array,
+          // Connection names come from the server: render them as text, never HTML.
+          'force_text': true,
+          // No blob: worker (the page CSP has no worker-src).
+          'worker': false
         },
         "types": {
           "default": {"valid_children": ["default", "file"]},
@@ -202,6 +230,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   // only left/top/width/height styles change. Add = append, close = remove.
 
   const GUTTER = 4;
+  const DRAG_THRESHOLD = 4; // px a divider must move before it resizes / turns Auto off
   // One layout tree per tab (tabs themselves are out of scope for now).
   // autoTile: while on, opening/closing panes re-tiles all of them into a
   // balanced grid. Manual layout actions (divider drag, pane drag & drop,
@@ -261,6 +290,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     const b = document.getElementById('autoTileButton');
     b.classList.toggle('btn-primary', on);
     b.classList.toggle('btn-outline-secondary', !on);
+    b.classList.toggle('auto-off', !on);
+    b.textContent = on ? 'Auto: açık' : 'Auto: kapalı';
     b.title = on ? 'Auto-tile is ON: panes are kept in a balanced grid'
                  : 'Auto-tile is OFF: click to re-tile into a balanced grid';
   }
@@ -281,9 +312,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     const startTree = tab.tree;
     const horizontal = d.dir === 'row';
     const start = horizontal ? e.clientX : e.clientY;
+    let active = false; // a plain click or a 1-3 px slip is not a drag
     beginDrag(horizontal ? 'resizing-col' : 'resizing-row', (ev) => {
-      if (tab.autoTile) setAutoTile(false); // a real drag (not a plain click)
       const pos = horizontal ? ev.clientX : ev.clientY;
+      if (!active) {
+        if (Math.abs(pos - start) < DRAG_THRESHOLD) return;
+        active = true;
+        if (tab.autoTile) setAutoTile(false);
+      }
       // Always resize from the tree at drag start: no accumulated drift, and
       // the minimum pane size clamp stays exact.
       tab.tree = Layout.resize(startTree, d.splitPath, d.index, (pos - start) / d.length, {length: d.length});
@@ -543,8 +579,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     return b;
   }
 
-  // forcedDir ('row' | 'col'): explicit split direction (keyboard shortcuts);
-  // otherwise the focused pane is split along its long edge.
+  // forcedDir ('row' | 'col'): explicit split of the FOCUSED pane (keyboard
+  // shortcuts). Otherwise, with auto-tile off, the LARGEST pane is split along
+  // its long edge (splitting the focused pane made new panes spiral down).
   function openWebview(connection, forcedDir) {
     const tab = currentTab();
     const paneId = `pane-${++paneSeq}`;
@@ -554,13 +591,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (tab.autoTile) {
       // Balanced grid of all panes in their current order, new one last.
       tab.tree = tileIds(Layout.paneIds(tab.tree).concat(paneId));
-    } else if (tab.tree && tab.focusId && panes.has(tab.focusId)) {
-      const r = lastRects[tab.focusId];
-      const dir = forcedDir || (r && r.height > r.width ? 'col' : 'row');
-      tab.tree = Layout.splitPane(tab.tree, tab.focusId, dir, paneId, 'after');
+    } else if (forcedDir && tab.tree && tab.focusId && panes.has(tab.focusId)) {
+      tab.tree = Layout.splitPane(tab.tree, tab.focusId, forcedDir, paneId, 'after');
     } else if (tab.tree) {
-      const ids = Layout.paneIds(tab.tree);
-      tab.tree = Layout.splitPane(tab.tree, ids[ids.length - 1], 'row', paneId, 'after');
+      const target = Layout.largestPane(tab.tree, lastRects);
+      tab.tree = Layout.splitPane(tab.tree, target, forcedDir || Layout.longEdgeDir(lastRects[target]), paneId, 'after');
     } else {
       tab.tree = Layout.pane(paneId);
     }
@@ -595,12 +630,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     const webview = document.createElement('webview');
     webview.className = 'pane-webview';
     webview.setAttribute('partition', 'persist:guacamole');
-    webview.setAttribute('allowpopups', '');
     const base64Encoded = btoa(`${connection.identifier}\0c\0${GUACAMOLE_TYPE}`);
     const base64WithoutPadding = base64Encoded.replace(/=/g, '');
     webview.src = `${GUACAMOLE_URL}/#/client/${base64WithoutPadding}?token=${token}`;
     webview.setAttribute('disableblinkfeatures', 'Autofill');
-    webview.setAttribute('disablewebsecurity', 'on');
 
     header.addEventListener('mousedown', (e) => {
       if (e.altKey && e.button === 0) { // Alt+click: add/remove from broadcast
@@ -630,10 +663,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     });
 
     webview.addEventListener('did-fail-load', (e) => {
-      console.error('Webview load error:', e);
-      webview.loadURL(
-        `data:text/html,<h1 style="padding:20px">Connection Error: ${e.errorDescription}</h1>`
-      );
+      // A blocked/aborted sub-request (-3 = ERR_ABORTED) or sub-frame must not
+      // replace a running session with the error page.
+      if (!e.isMainFrame || e.errorCode === -3) return;
+      console.error('Webview load error:', e.errorCode, e.errorDescription);
+      webview.loadURL('data:text/plain;charset=utf-8,' +
+        encodeURIComponent(`Connection Error: ${e.errorDescription} (${e.errorCode})`));
     });
 
     el.appendChild(header);
@@ -800,6 +835,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       case 'preset':
         applyPreset(arg.rows, arg.cols);
         break;
+      case 'close-all':
+        confirmCloseAll();
+        break;
     }
   });
 
@@ -858,13 +896,31 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   function closeAllPanes() {
     const tab = currentTab();
-    panes.forEach((p) => p.el.remove());
+    panes.forEach((p) => p.el.remove()); // wrapper removal only, no webview moves
     panes.clear();
     broadcast.selected.clear();
     tab.tree = null;
     tab.focusId = null;
     tab.zoomId = null;
   }
+
+  // Toolbar "Tümünü kapat" and View > Tüm pane'leri kapat (⌘⌥W).
+  // The last saved layout is kept (an empty layout is never saved).
+  function confirmCloseAll() {
+    const n = panes.size;
+    if (!n) return;
+    if (!confirm(`${n} pane kapatılacak ve oturumları kesilecek. Devam edilsin mi?`)) return;
+    closeAllPanes();
+    broadcast.enabled = false; // nothing left to broadcast to
+    setAutoTile(true);
+    applyLayout();
+    updateBroadcastUI(); // mode off, selection empty: 0/0
+  }
+
+  document.getElementById('closeAllButton').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    confirmCloseAll();
+  });
 
   // Rebuilds panes from a saved layout (fresh pane ids; the webviews are new
   // sessions, there is nothing to move). Returns true on success.
@@ -894,7 +950,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     Layout.paneIds(tree).forEach((id) => { idMap[id] = `pane-${++paneSeq}`; });
     tab.tree = Layout.mapPaneIds(tree, (id) => idMap[id]);
     Layout.paneIds(tree).forEach((id) => createPane(idMap[id], layout.panes[id]));
-    setAutoTile(!!layout.autoTile);
+    // Older saves have no autoTile field: treat that as ON (it used to turn
+    // auto-tile off silently, and later openings then split the focused pane).
+    setAutoTile(typeof layout.autoTile === 'boolean' ? layout.autoTile : true);
     tab.focusId = Layout.paneIds(tab.tree)[0];
     (Array.isArray(layout.broadcast) ? layout.broadcast : []).forEach((id) => {
       if (idMap[id]) broadcast.selected.add(idMap[id]);

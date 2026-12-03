@@ -466,6 +466,31 @@
     }
   }
 
+  // ---------- where to open a new pane (auto-tile off) ----------
+
+  /**
+   * The pane with the largest area in `rects` (computeRects().panes), first
+   * in tree order on ties; panes without a rect count as 0. null if empty.
+   */
+  function largestPane(tree, rects) {
+    let best = null;
+    let bestArea = -1;
+    paneIds(tree).forEach((id) => {
+      const r = rects && rects[id];
+      const area = r ? r.width * r.height : 0;
+      if (area > bestArea) {
+        best = id;
+        bestArea = area;
+      }
+    });
+    return best;
+  }
+
+  /** Split direction along the long edge of a rect: 'row' = side by side. */
+  function longEdgeDir(rect) {
+    return rect && rect.height > rect.width ? 'col' : 'row';
+  }
+
   // ---------- persistence ----------
 
   /** Structural validation; throws on invalid trees. Returns the tree. */
@@ -520,6 +545,8 @@
     mapPaneIds,
     dropTarget,
     dropRect,
+    largestPane,
+    longEdgeDir,
     validate,
     serialize,
     deserialize,

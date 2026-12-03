@@ -479,3 +479,37 @@ test('random operation sequences keep the tree canonical and tiling', () => {
     if (i % 20 === 0) assertTiles(t, 1200, 800, 4);
   }
 });
+
+test('largestPane: biggest area, first on ties, null when empty', () => {
+  const t = L.split('row', [P('a'), L.split('col', [P('b'), P('c')], [0.5, 0.5])], [0.4, 0.6]);
+  const rects = L.computeRects(t, 1000, 600, 0).panes;
+  assert.strictEqual(L.largestPane(t, rects), 'a'); // 400x600 > 600x300
+  const eq = L.grid(2, 2, ['a', 'b', 'c', 'd']);
+  assert.strictEqual(L.largestPane(eq, L.computeRects(eq, 800, 600, 0).panes), 'a');
+  assert.strictEqual(L.largestPane(null, {}), null);
+  assert.strictEqual(L.largestPane(P('x'), {}), 'x'); // no rects yet
+});
+
+test('longEdgeDir: split along the long edge', () => {
+  assert.strictEqual(L.longEdgeDir({ width: 800, height: 400 }), 'row');
+  assert.strictEqual(L.longEdgeDir({ width: 400, height: 800 }), 'col');
+  assert.strictEqual(L.longEdgeDir({ width: 500, height: 500 }), 'row');
+  assert.strictEqual(L.longEdgeDir(undefined), 'row');
+});
+
+test('opening panes into the largest one does not spiral', () => {
+  // Simulate auto-tile OFF: 6 openings, each splitting the largest pane.
+  const W = 1600;
+  const H = 900;
+  let t = P('p0');
+  for (let i = 1; i <= 6; i++) {
+    const rects = L.computeRects(t, W, H, 0).panes;
+    const target = L.largestPane(t, rects);
+    t = L.splitPane(t, target, L.longEdgeDir(rects[target]), `p${i}`, 'after');
+    assertCanonical(t);
+  }
+  const areas = Object.values(L.computeRects(t, W, H, 0).panes).map((r) => r.width * r.height);
+  // Splitting the focused (newest) pane would give 1/2, 1/4, ... 1/64 of the
+  // area: a 32x spread. Largest-first keeps it within 2x.
+  assert.ok(Math.max(...areas) / Math.min(...areas) <= 2 + 1e-9, String(areas));
+});

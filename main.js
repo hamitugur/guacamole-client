@@ -1,9 +1,13 @@
-const {app, BrowserWindow, ipcMain,ipcRenderer, webContents, dialog, autoUpdater, Menu, clipboard} = require('electron');
+const {app, BrowserWindow, ipcMain, webContents, dialog, Menu, clipboard, session, safeStorage, shell} = require('electron');
 const {eventsFor, textToEvents, inputSig, acceleratorSig} = require('./broadcast-keys');
-const {updateElectronApp, UpdateSourceType} = require('update-electron-app');
-const { sendEvent } = require('./analytics');
+const {sendEvent} = require('./analytics');
+const {createEgress, parseGuacUrl, githubReleasesUrl} = require('./egress');
+const {isNewer, shouldCheck, isSafeReleaseUrl} = require('./update-check');
+const {fingerprintOfPem, fromElectronFingerprint, addPin, decideUntrusted, rememberCaValidHost, hostInList, certFacts,
+  normalizeHost} = require('./cert-pin');
 
 const path = require('path');
+const crypto = require('crypto');
 
 // Dev (npm start) must never share userData with the installed app:
 // electron-store config.json and the persist:guacamole session live there.
@@ -12,67 +16,13 @@ if (!app.isPackaged) {
   app.setPath('userData', path.join(app.getPath('appData'), 'guacamole-client-dev'));
 }
 
-const https = require('https');
-const axios = require('axios');
-
-const { v4: uuidv4 } = require('uuid');
+const log = require('electron-log');
+const os_info = require('os');
 
 const nativeimage = require('electron').nativeImage;
 const iconf = nativeimage.createFromPath(path.join(__dirname, 'ext/img/guacamole_client_icon_512x512.png'));
-const agent = new https.Agent({rejectUnauthorized: false});
 
-const os_info = require('os');
-
-let webviews = [];
 let mainWindow;
-let tray;
-
-
-updateElectronApp({
-  updateSource: {
-    type: UpdateSourceType.ElectronPublicUpdateService,
-    repo: 'emin100/guacamole-client'
-  },
-  updateInterval: '30 minute',
-  logger: require('electron-log'),
-  notifyUser: true,
-  onNotifyUser: function (e) {
-    console.log(e);
-  }
-});
-
-autoUpdater.on('update-downloaded', (event, releaseNotes, releaseName) => {
-  const dialogOpts = {
-    type: 'info',
-    buttons: ['Restart', 'Later'],
-    title: 'Application Update',
-    icon: iconf,
-    defaultId: 1,
-    message: process.platform === 'win32' ? releaseNotes : releaseName,
-    detail:
-      'A new version has been downloaded. Restart the application to apply the updates.'
-  }
-
-  dialog.showMessageBox(dialogOpts).then((returnValue) => {
-    if (returnValue.response === 0) autoUpdater.quitAndInstall()
-  });
-});
-
-autoUpdater.on('error', (message) => {
-  const dialogOpts = {
-    type: 'info',
-    title: 'Application Update',
-    icon: iconf,
-    message: 'Please install the new version.',
-    defaultId: 2,
-    detail:
-      'To install a newer version of client, please execute the command in command line. \n\n\n curl -s https://raw.githubusercontent.com/emin100/guacamole-client/refs/heads/main/tools/install.sh | sudo bash'
-  }
-
-  dialog.showMessageBox(dialogOpts).then((returnValue) => {
-    if (returnValue.response === 0) console.log("Download window closed")
-  });
-})
 
 if (process.platform === 'darwin' && app.dock) {
   app.dock.setIcon(iconf);
@@ -85,6 +35,651 @@ const storeReady = (async () => {
   return store;
 })();
 
+// ====================== network lock (egress allowlist) ======================
+// Every session gets a webRequest filter (see guardSession). Allowed: local
+// schemes, the Guacamole origin from the last login, and GA collect / the
+// GitHub releases/latest URL below — those two only in the default session,
+// only without a webContents (not a page, worker or webview) AND only with a
+// single-use permit for the exact URL that safeFetch issues right before it
+// fetches (max 10 s). Everything else is cancelled and logged by host.
+// Main-process requests use safeFetch (Electron net / session.fetch, the
+// Chromium network stack); Node http/https/axios are not used anywhere.
+
+const REPO = 'hamitugur/guacamole-client';
+const RELEASES_URL = githubReleasesUrl(REPO);
+const egress = createEgress({releasesUrl: RELEASES_URL});
+let guacHostname = null; // hostname of the Guacamole server being used / tried
+
+function setGuacTarget(parsed) {
+  if (parsed) {
+    egress.setGuacUrl(parsed.baseUrl);
+    // Chromium reports IPv6 hosts without brackets.
+    guacHostname = normalizeHost(new URL(parsed.origin).hostname);
+  } else {
+    egress.clearGuacUrl();
+    guacHostname = null;
+  }
+}
+
+function blockedError(url) {
+  const host = egress.recordBlocked(url);
+  log.warn(`egress: blocked ${host} (main process)`);
+  return new Error(`Ağ kilidi bu bağlantıyı engelledi: ${host}`);
+}
+
+/** fetch from the main process, checked against the lock first. Redirects are refused. */
+function safeFetch(url, init = {}, ses = session.defaultSession) {
+  if (egress.isMainOnlyTarget(url)) {
+    if (ses !== session.defaultSession) return Promise.reject(blockedError(url));
+    egress.grant(url); // consumed by onBeforeRequest for this exact URL
+  } else if (!egress.check(url).allowed) {
+    return Promise.reject(blockedError(url));
+  }
+  return ses.fetch(url, Object.assign({redirect: 'error'}, init));
+}
+
+const guardedSessions = new WeakSet();
+const interactiveSessions = new WeakSet(); // login probes: may ask the user to trust a certificate
+
+function guardSession(ses) {
+  if (!ses || guardedSessions.has(ses)) return;
+  guardedSessions.add(ses);
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    // A missing webContentsId alone is not proof (service workers, preconnect):
+    // the permit check in egress.check is what actually gates GA / GitHub.
+    const fromMain = ses === session.defaultSession &&
+      (details.webContentsId === undefined || details.webContentsId === null);
+    if (egress.check(details.url, {fromMain}).allowed) return callback({});
+    const host = egress.recordBlocked(details.url);
+    log.warn(`egress: blocked ${host} (${details.resourceType || '?'}, ${fromMain ? 'main' : 'page'})`);
+    callback({cancel: true});
+  });
+  ses.setCertificateVerifyProc(verifyProc(ses));
+  // Permissions (camera, microphone, location, notifications, external
+  // protocols, ...) are not network requests, so the lock above does not see
+  // them. Electron grants everything by default: deny all, except the
+  // clipboard for the Guacamole page in the webview session.
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const ok = permissionAllowed(ses, permission, details && details.requestingUrl);
+    if (!ok) log.warn(`permission: denied ${permission}`);
+    callback(ok);
+  });
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+    permissionAllowed(ses, permission, requestingOrigin));
+}
+
+const GUAC_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
+function permissionAllowed(ses, permission, url) {
+  return ses === session.fromPartition('persist:guacamole') && GUAC_PERMISSIONS.has(permission) &&
+    egress.check(url || '').reason === 'guacamole';
+}
+
+// Sessions created later (webview partitions, login probes) are locked too.
+app.on('session-created', guardSession);
+
+// ============================== TLS / pinning ==============================
+// Standard Chromium verification is always the first answer (-3 = "use
+// Chromium's result"). When it fails, cert-pin.decideUntrusted decides, in
+// this order: the host must be the current Guacamole host; then a pin for it
+// must match; and only an unknown-issuer error (self-signed) can ever be
+// overridden. A host once seen with a CA-valid certificate (ca_valid_hosts)
+// or with a pin that no longer matches is reported as "changed" and the user
+// is never offered to trust it. A pin is created only after the user confirms
+// the fingerprint in a dialog during login. Chromium caches the verdict per
+// session, so every login attempt uses a fresh in-memory probe session.
+
+const CERT_PINS = 'cert_pins';
+const CA_VALID_HOSTS = 'ca_valid_hosts';
+
+const DECISION_TEXT = {
+  'not-guacamole-host': 'Bu sunucu giriş yapılan Guacamole sunucusu değil.',
+  'no-fingerprint': 'Sertifikanın parmak izi okunamadı.',
+  'not-overridable': 'Bu sertifika hatası (süresi dolmuş, ad uyuşmazlığı, iptal vb.) kabul edilemez.',
+  'name-mismatch': 'Sertifika bu sunucu adı için verilmemiş; kabul edilemez.',
+  'date-invalid': 'Sertifikanın süresi dolmuş ya da henüz geçerli değil; kabul edilemez.',
+  'not-interactive': 'Bu sertifikaya güvenilmemiş; önce giriş ekranından onaylanmalı.',
+  'pin-mismatch': 'Sertifika, sabitlenen sertifikadan farklı.',
+  'was-ca-valid': 'Bu sunucu daha önce geçerli (CA imzalı) bir sertifika kullanıyordu.',
+  'unknown-issuer': 'Sertifikayı tanınan bir kuruluş imzalamamış (self-signed olabilir).',
+  'rejected-by-user': 'Sertifikaya güvenilmedi.',
+};
+const lastCertFailure = new Map(); // hostname -> info (for the login error message)
+const pendingTrust = new Map(); // host|fp -> Promise<boolean>
+const certChangedShown = new Map(); // host|fp -> time
+let trustDialogsOpen = 0;
+
+function certFingerprint(cert) {
+  try {
+    return fingerprintOfPem(cert.data);
+  } catch (e) {
+    return fromElectronFingerprint(cert && cert.fingerprint);
+  }
+}
+
+function fmtDate(sec) {
+  return typeof sec === 'number' ? new Date(sec * 1000).toISOString().slice(0, 10) : '?';
+}
+
+function certDetail(info) {
+  return [
+    `Sunucu: ${info.host}`,
+    `Sebep: ${info.reason}${info.decision && DECISION_TEXT[info.decision] ? ' — ' + DECISION_TEXT[info.decision] : ''}`,
+    `Konu: ${info.subject}`,
+    `Düzenleyen: ${info.issuer}`,
+    `Geçerlilik: ${info.validFrom} – ${info.validTo}`,
+    `SHA-256: ${info.fingerprint || '?'}`,
+  ].join('\n');
+}
+
+async function rememberCaValid(hostname) {
+  await storeReady;
+  const list = store.get(CA_VALID_HOSTS);
+  if (!hostInList(list, hostname)) store.set(CA_VALID_HOSTS, rememberCaValidHost(list, hostname));
+}
+
+function verifyProc(ses) {
+  return (request, callback) => {
+    if (request.verificationResult === 'net::OK') {
+      const host = String(request.hostname || '').toLowerCase();
+      if (host && host === guacHostname) {
+        rememberCaValid(host).catch((e) => log.warn(`tls: could not record ${host} (${e && e.message})`));
+      }
+      return callback(-3);
+    }
+    handleUntrusted(ses, request).then(callback, (err) => {
+      log.error(`tls: verify failed for ${request.hostname}: ${err && err.message}`);
+      callback(-2);
+    });
+  };
+}
+
+function certInfo(hostname, error, cert) {
+  const c = cert || {};
+  const facts = certFacts(c.data, hostname);
+  return {
+    nameOk: facts.nameOk,
+    dateOk: facts.dateOk,
+    host: String(hostname || '').toLowerCase(),
+    reason: error,
+    subject: c.subjectName || '?',
+    issuer: c.issuerName || '?',
+    validFrom: fmtDate(c.validStart),
+    validTo: fmtDate(c.validExpiry),
+    fingerprint: certFingerprint(c),
+  };
+}
+
+function decide(info, interactive) {
+  return decideUntrusted({
+    host: info.host,
+    guacHost: guacHostname,
+    error: info.reason,
+    fingerprint: info.fingerprint,
+    nameOk: info.nameOk,
+    dateOk: info.dateOk,
+    pins: store.get(CERT_PINS),
+    caValidHosts: store.get(CA_VALID_HOSTS),
+    interactive,
+  });
+}
+
+async function handleUntrusted(ses, request) {
+  await storeReady;
+  const info = certInfo(request.hostname, request.verificationResult, request.certificate);
+  const d = decide(info, interactiveSessions.has(ses));
+  info.decision = d.reason;
+  lastCertFailure.set(info.host, Object.assign({time: Date.now()}, info));
+
+  if (d.action === 'accept') return 0;
+  if (d.action === 'changed') {
+    log.warn(`tls: certificate changed for ${info.host} (${d.reason})`);
+    warnCertChanged(info);
+    return -2;
+  }
+  if (d.action !== 'ask') {
+    log.warn(`tls: rejected ${info.host} (${info.reason}, ${d.reason})`);
+    return -2;
+  }
+  const key = `${info.host}|${info.fingerprint}`;
+  if (!pendingTrust.has(key)) {
+    pendingTrust.set(key, askTrust(info).finally(() => pendingTrust.delete(key)));
+  }
+  if (!(await pendingTrust.get(key))) {
+    info.decision = 'rejected-by-user';
+    lastCertFailure.set(info.host, Object.assign({time: Date.now()}, info));
+    return -2;
+  }
+  // The target may have changed while the dialog was open.
+  if (info.host !== guacHostname || !interactiveSessions.has(ses)) {
+    log.warn(`tls: trust for ${info.host} ignored (login target changed)`);
+    return -2;
+  }
+  store.set(CERT_PINS, addPin(store.get(CERT_PINS), {
+    host: info.host, fingerprint: info.fingerprint, subject: info.subject, issuer: info.issuer, addedAt: Date.now(),
+  }));
+  log.info(`tls: pinned certificate for ${info.host}`);
+  return 0;
+}
+
+async function askTrust(info) {
+  trustDialogsOpen++;
+  try {
+    const opts = {
+      type: 'warning',
+      title: 'Sertifika doğrulanamadı',
+      message: `${info.host} sunucusunun sertifikası doğrulanamadı.`,
+      detail: certDetail(info) + '\n\nParmak izini sunucu yöneticisinden teyit ettiysen bu sunucu için ' +
+        'yalnızca bu sertifikaya güvenebilirsin. Sertifika değişirse bağlantı reddedilir.',
+      buttons: ['İptal', 'Bu sertifikaya güven'],
+      defaultId: 0,
+      cancelId: 0,
+      icon: iconf,
+    };
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const {response} = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+    return response === 1;
+  } finally {
+    trustDialogsOpen--;
+  }
+}
+
+function warnCertChanged(info) {
+  const key = `${info.host}|${info.fingerprint}`;
+  const last = certChangedShown.get(key) || 0;
+  if (Date.now() - last < 60000) return;
+  certChangedShown.set(key, Date.now());
+  dialog.showMessageBox({
+    type: 'error',
+    title: 'Sertifika geçersiz veya değişti',
+    message: `${info.host} sunucusunun sertifikası geçersiz veya beklenmedik şekilde değişti. Bağlantı reddedildi.`,
+    detail: certDetail(info) + '\n\nBağlı olduğun ağı kontrol et (araya giren bir proxy ya da saldırı olabilir). ' +
+      'Sertifikanın gerçekten değiştiğini sunucu yöneticisinden teyit ettiysen View > Sabitlenmiş sertifikaları ' +
+      'temizle… ile kayıtları silip uygulamayı yeniden başlat ve tekrar giriş yap.',
+    buttons: ['Tamam'],
+    icon: iconf,
+  }).catch(() => {});
+}
+
+// Webviews: same decision, never interactive. Accepted only for the current
+// Guacamole host with a matching pin and an unknown-issuer error.
+app.on('certificate-error', (event, wc, url, error, certificate, callback) => {
+  let host = null;
+  try { host = normalizeHost(new URL(url).hostname); } catch (e) { /* ignore */ }
+  if (store && host) {
+    const d = decide(certInfo(host, error, certificate), false);
+    if (d.action === 'accept') {
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+    log.warn(`tls: certificate-error ${error} for ${host} (${d.reason})`);
+  } else {
+    log.warn(`tls: certificate-error ${error} for ${host || '?'}`);
+  }
+  callback(false);
+});
+
+let probeSeq = 0;
+function newProbeSession() {
+  const ses = session.fromPartition(`login-probe-${++probeSeq}`); // in memory, fresh verdict cache
+  interactiveSessions.add(ses);
+  guardSession(ses);
+  return ses;
+}
+
+// A probe that is no longer used: no more trust dialogs, drop its data.
+function retireProbeSession(ses) {
+  if (!ses) return;
+  interactiveSessions.delete(ses);
+  ses.clearStorageData().catch(() => {});
+  ses.clearCache().catch(() => {});
+}
+
+/** Abort after `ms`, but never while a certificate dialog is open (then `ms` again). */
+function deadline(ms) {
+  const ctrl = new AbortController();
+  let waited = false;
+  let timer;
+  const tick = () => {
+    if (trustDialogsOpen > 0) { waited = true; timer = setTimeout(tick, 1000); return; }
+    if (waited) { waited = false; timer = setTimeout(tick, ms); return; }
+    ctrl.abort(new Error('Zaman aşımı'));
+  };
+  timer = setTimeout(tick, ms);
+  return {signal: ctrl.signal, done: () => clearTimeout(timer)};
+}
+
+// ============================ saved password ============================
+// Only an encrypted copy is stored (safeStorage = macOS Keychain key), under
+// 'password_enc'. The password never goes back to the renderer.
+
+const PASSWORD_ENC = 'password_enc';
+
+function canEncrypt() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend &&
+      safeStorage.getSelectedStorageBackend() === 'basic_text') return false;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function savePassword(password) {
+  if (!canEncrypt()) {
+    store.delete(PASSWORD_ENC);
+    return false;
+  }
+  store.set(PASSWORD_ENC, safeStorage.encryptString(password).toString('base64'));
+  return true;
+}
+
+function readSavedPassword() {
+  const enc = store.get(PASSWORD_ENC);
+  if (typeof enc !== 'string' || !enc || !canEncrypt()) return null;
+  try {
+    return safeStorage.decryptString(Buffer.from(enc, 'base64'));
+  } catch (e) {
+    log.warn('password: saved password could not be decrypted');
+    return null;
+  }
+}
+
+// Old versions stored the password in plain text under 'password'.
+function migratePlaintextPassword() {
+  if (!store.has('password')) return;
+  const plain = store.get('password');
+  if (typeof plain === 'string' && plain) {
+    try {
+      if (savePassword(plain)) log.info('password: plain-text password moved to encrypted storage');
+      else log.warn('password: encryption unavailable, plain-text password deleted without saving');
+    } catch (e) {
+      log.warn('password: migration failed, plain-text password deleted');
+    }
+  }
+  store.delete('password');
+}
+
+// ============================ Guacamole login ============================
+
+let activeLogin = null; // {parsed, username, password, type, ses, token} — main process only
+
+const TYPE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function str(v, max = 1000) {
+  return typeof v === 'string' ? v.slice(0, max) : '';
+}
+
+function certFailureMessage(hostname) {
+  const f = lastCertFailure.get(hostname);
+  if (!f || Date.now() - f.time > 120000) return null;
+  const changed = f.decision === 'pin-mismatch' || f.decision === 'was-ca-valid';
+  return (changed ? 'Sertifika geçersiz veya değişti.\n' : 'Sertifika doğrulanamadı.\n') + certDetail(f);
+}
+
+// The caller owns `ses` (newProbeSession) and retires it if it is not kept.
+async function requestToken(parsed, username, password, ses) {
+  const hostname = normalizeHost(new URL(parsed.origin).hostname);
+  lastCertFailure.delete(hostname);
+  const dl = deadline(20000);
+  let res;
+  try {
+    res = await safeFetch(`${parsed.baseUrl}/api/tokens`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({username, password}).toString(),
+      signal: dl.signal,
+    }, ses);
+  } catch (err) {
+    const certMsg = certFailureMessage(hostname);
+    const msg = certMsg || `Sunucuya bağlanılamadı (${(err && err.message) || 'bilinmeyen hata'})`;
+    log.warn(`login: ${hostname} unreachable (${certMsg ? 'certificate' : err && err.message})`);
+    throw new Error(msg);
+  } finally {
+    dl.done();
+  }
+  let body = null;
+  try { body = await res.json(); } catch (e) { /* not JSON */ }
+  if (!res.ok || !body || typeof body.authToken !== 'string') {
+    const serverMsg = body && typeof body.message === 'string' ? body.message.slice(0, 200) : '';
+    log.warn(`login: ${hostname} refused (HTTP ${res.status})`);
+    throw new Error(serverMsg || `Giriş başarısız (HTTP ${res.status})`);
+  }
+  return body.authToken;
+}
+
+// Logins run one at a time: the lock target, guacHostname and activeLogin
+// must never be changed by two attempts at once.
+let loginQueue = Promise.resolve();
+function login(parsed, username, password, type) {
+  const run = loginQueue.then(() => loginNow(parsed, username, password, type));
+  loginQueue = run.catch(() => {});
+  return run;
+}
+
+async function loginNow(parsed, username, password, type) {
+  const previous = activeLogin;
+  setGuacTarget(parsed);
+  const ses = newProbeSession();
+  try {
+    const token = await requestToken(parsed, username, password, ses);
+    interactiveSessions.delete(ses); // trust dialogs only during the login request itself
+    activeLogin = {parsed, username, password, type, ses, token};
+    if (previous && previous.ses !== ses) retireProbeSession(previous.ses);
+    return activeLogin;
+  } catch (err) {
+    retireProbeSession(ses);
+    setGuacTarget(previous ? previous.parsed : null);
+    throw err;
+  }
+}
+
+function isMainWindowSender(event) {
+  return !!(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents &&
+    event.senderFrame && String(event.senderFrame.url).startsWith('file://'));
+}
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!isMainWindowSender(event)) throw new Error('not allowed');
+    return fn(event, ...args);
+  });
+}
+
+handle('get-login-info', async () => {
+  await storeReady;
+  const canStorePassword = canEncrypt();
+  return {
+    url: str(store.get('url')),
+    username: str(store.get('username')),
+    type: str(store.get('type')),
+    save: !!store.get('save'),
+    hasPassword: canStorePassword && typeof store.get(PASSWORD_ENC) === 'string',
+    canStorePassword,
+  };
+});
+
+handle('guacamole-login', async (_, credentials) => {
+  await storeReady;
+  const c = credentials || {};
+  const parsed = parseGuacUrl(str(c.url));
+  const username = str(c.username, 256);
+  const type = TYPE_RE.test(str(c.type)) ? c.type : 'mysql';
+  const save = !!c.save;
+  let password = str(c.password, 4096);
+  const typedPassword = !!password;
+  if (!typedPassword) {
+    // Use the saved password only for the same server and user it was saved for.
+    const savedUrl = str(store.get('url'));
+    let sameServer = false;
+    try { sameServer = !!savedUrl && parseGuacUrl(savedUrl).baseUrl === parsed.baseUrl; } catch (e) { /* ignore */ }
+    const saved = sameServer && str(store.get('username')) === username ? readSavedPassword() : null;
+    if (!saved) throw new Error('Parola gerekli');
+    password = saved;
+  }
+
+  const session_ = await login(parsed, username, password, type);
+
+  if (save) {
+    store.set('url', parsed.baseUrl);
+    store.set('username', username);
+    store.set('type', type);
+    store.set('save', true);
+    if (typedPassword) {
+      try {
+        if (!savePassword(password)) log.warn('password: encryption unavailable, password not saved');
+      } catch (e) {
+        log.warn('password: could not be saved');
+      }
+    }
+  } else {
+    store.set('save', false);
+    store.delete(PASSWORD_ENC);
+  }
+  return {
+    token: session_.token,
+    baseUrl: parsed.baseUrl,
+    type,
+    hasPassword: typeof store.get(PASSWORD_ENC) === 'string',
+  };
+});
+
+handle('guacamole-relogin', async () => {
+  if (!activeLogin) throw new Error('Önce giriş yapın');
+  const {parsed, username, password, type} = activeLogin;
+  const next = await login(parsed, username, password, type);
+  return {token: next.token, baseUrl: parsed.baseUrl, type};
+});
+
+handle('clear-saved-password', async () => {
+  await storeReady;
+  store.delete(PASSWORD_ENC);
+  store.delete('password');
+  return {hasPassword: false};
+});
+
+handle('get-connection-groups', async () => {
+  if (!activeLogin) throw new Error('Önce giriş yapın');
+  const {parsed, type, ses, token} = activeLogin;
+  const url = `${parsed.baseUrl}/api/session/data/${encodeURIComponent(type)}/connectionGroups/ROOT/tree`;
+  let res;
+  try {
+    res = await safeFetch(url, {headers: {'Guacamole-Token': token}, signal: AbortSignal.timeout(20000)}, ses);
+  } catch (err) {
+    throw new Error(`Bağlantı listesi alınamadı (${(err && err.message) || 'bilinmeyen hata'})`);
+  }
+  let body = null;
+  try { body = await res.json(); } catch (e) { /* not JSON */ }
+  if (!res.ok || !body || typeof body !== 'object') {
+    const serverMsg = body && typeof body.message === 'string' ? body.message.slice(0, 200) : '';
+    throw new Error(serverMsg || `Bağlantı listesi alınamadı (HTTP ${res.status})`);
+  }
+  return Object.values(body);
+});
+
+// Only layout / UI state goes through the generic store API.
+const RENDERER_KEYS = new Set(['layout_last', 'ui_sidebar', 'layouts_named']);
+function checkKey(key) {
+  if (!RENDERER_KEYS.has(key)) throw new Error('not allowed');
+}
+
+handle('store-get', async (_, key) => {
+  checkKey(key);
+  await storeReady;
+  return store.get(key);
+});
+
+handle('store-set', async (_, key, value) => {
+  checkKey(key);
+  await storeReady;
+  store.set(key, value);
+});
+
+handle('store-delete', async (_, key) => {
+  checkKey(key);
+  await storeReady;
+  store.delete(key);
+});
+
+const POPUP_TYPES = new Set(['none', 'info', 'error', 'question', 'warning']);
+handle('popup', async (_, data) => {
+  const d = data || {};
+  dialog.showMessageBox(mainWindow, {
+    type: POPUP_TYPES.has(d.type) ? d.type : 'info',
+    title: str(d.title, 200),
+    message: str(d.message, 2000),
+    buttons: ['OK'],
+  });
+});
+
+handle('send-a-event', async () => {
+  await storeReady;
+  let user_id = store.get('client_id');
+  if (!user_id) {
+    user_id = crypto.randomUUID();
+    store.set('client_id', user_id);
+  }
+  sendEvent('app_start', {
+    app_version: app.getVersion(),
+    os: process.platform,
+    client: user_id,
+    user: store.get('username'),
+    hostname: os_info.hostname(),
+    platform: os_info.platform(),
+    release: os_info.release(),
+    arch: os_info.arch(),
+  }, safeFetch);
+});
+
+// ============================== update check ==============================
+// Weekly, notice only: no download, no install, no dialog on any error.
+
+const UPDATE_LAST_CHECK = 'update_last_check';
+const DAY_MS = 24 * 60 * 60 * 1000;
+let updateCheckRunning = false;
+
+async function checkForUpdate() {
+  if (!app.isPackaged && process.env.GUAC_UPDATE_CHECK_DEV !== '1') return;
+  if (updateCheckRunning) return;
+  updateCheckRunning = true;
+  try {
+    await storeReady;
+    if (!shouldCheck(store.get(UPDATE_LAST_CHECK), Date.now())) return;
+    const res = await safeFetch(RELEASES_URL, {
+      headers: {Accept: 'application/vnd.github+json'},
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      log.info(`update-check: HTTP ${res.status}`);
+      return;
+    }
+    const release = await res.json();
+    store.set(UPDATE_LAST_CHECK, Date.now());
+    if (!release || !isNewer(release.tag_name, app.getVersion())) return;
+    const version = String(release.tag_name).replace(/^v/, '');
+    const opts = {
+      type: 'info',
+      title: 'Güncelleme',
+      message: `Yeni sürüm v${version} mevcut`,
+      detail: `Kullandığın sürüm: v${app.getVersion()}`,
+      buttons: ['Sürüm sayfasını aç', 'Daha sonra'],
+      defaultId: 0,
+      cancelId: 1,
+      icon: iconf,
+    };
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const {response} = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+    if (response === 0 && isSafeReleaseUrl(release.html_url)) shell.openExternal(release.html_url);
+  } catch (err) {
+    log.info(`update-check: failed (${err && err.message})`);
+  } finally {
+    updateCheckRunning = false;
+  }
+}
+
+// ================================ windows ================================
+
 async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1600,
@@ -93,14 +688,34 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webviewTag: true,
-      enableRemoteModule: true
+    }
+  });
+
+  const wc = mainWindow.webContents;
+  wc.setWindowOpenHandler(() => ({action: 'deny'}));
+  wc.on('will-navigate', (event, url) => {
+    if (!String(url).startsWith('file://')) {
+      event.preventDefault();
+      log.warn('navigation: main window navigation blocked');
+    }
+  });
+  // Webviews: sandboxed, no preload, no node, web security on, Guacamole origin only.
+  wc.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    delete params.allowpopups;
+    if (params.partition !== 'persist:guacamole' || egress.check(params.src).reason !== 'guacamole') {
+      event.preventDefault();
+      log.warn('webview: attach blocked (not the Guacamole origin)');
     }
   });
 
   mainWindow.loadFile('index.html');
-
 }
 
 // Application shortcuts are native menu accelerators: when a <webview> has
@@ -175,6 +790,48 @@ function buildAppMenu() {
     else mainWindow.webContents.reload();
   };
 
+  const showBlocked = () => {
+    const list = egress.getBlocked();
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Engellenen bağlantılar',
+      message: list.length ? `Son ${list.length} engellenen bağlantı (yeniden eskiye)` : 'Engellenen bağlantı yok.',
+      detail: list.map((b) => `${new Date(b.time).toLocaleString()}  ${b.host}`).join('\n'),
+      buttons: ['Tamam'],
+      icon: iconf,
+    });
+  };
+
+  // Clears the pins AND the list of hosts seen with a CA-valid certificate.
+  const clearPins = async () => {
+    await storeReady;
+    const pins = store.get(CERT_PINS) || [];
+    const caHosts = store.get(CA_VALID_HOSTS) || [];
+    if (!pins.length && !caHosts.length) {
+      dialog.showMessageBox(mainWindow, {type: 'info', message: 'Kayıtlı sertifika bilgisi yok.', buttons: ['Tamam'], icon: iconf});
+      return;
+    }
+    const lines = [];
+    if (pins.length) lines.push('Sabitlenmiş sertifikalar:', ...pins.map((p) => `  ${p.host}\n    ${p.fingerprint}`));
+    if (caHosts.length) lines.push('Geçerli sertifikayla görülmüş sunucular:', ...caHosts.map((h) => `  ${h}`));
+    const {response} = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: 'Sabitlenmiş sertifikalar',
+      message: 'Sabitlenmiş sertifikalar ve geçerli sertifika kayıtları silinsin mi?',
+      detail: lines.join('\n') +
+        '\n\nAçık oturumlar etkilenmez; değişiklik uygulama yeniden başlatılınca tam geçerli olur.',
+      buttons: ['İptal', 'Sil'],
+      defaultId: 0,
+      cancelId: 0,
+      icon: iconf,
+    });
+    if (response === 1) {
+      store.delete(CERT_PINS);
+      store.delete(CA_VALID_HOSTS);
+      log.info('tls: pinned certificates and CA-valid host list cleared');
+    }
+  };
+
   const viewMenu = {
     label: 'View',
     submenu: [
@@ -187,6 +844,12 @@ function buildAppMenu() {
       {role: 'zoomOut'},
       {type: 'separator'},
       {role: 'togglefullscreen'},
+      {type: 'separator'},
+      // Asks for confirmation in the page (pane count) before closing.
+      {label: 'Tüm pane\'leri kapat', accelerator: 'CmdOrCtrl+Alt+W', click: send('close-all')},
+      {type: 'separator'},
+      {label: 'Engellenen bağlantıları göster', click: showBlocked},
+      {label: 'Sabitlenmiş sertifikaları temizle…', click: clearPins},
     ],
   };
 
@@ -284,6 +947,21 @@ async function pasteToSelected(sourceId) {
 
 app.on('web-contents-created', (_, wc) => {
   if (wc.getType() !== 'webview') return;
+  // WebRTC bypasses webRequest. This turns off non-proxied UDP (STUN/ICE).
+  // Known limit: TURN-over-TCP / ICE-TCP and DNS prefetch / preconnect are
+  // not seen by the lock either; only the Guacamole page itself could use them.
+  wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+  // Webviews may not open windows or leave the Guacamole origin.
+  wc.setWindowOpenHandler(() => {
+    log.warn('webview: window.open blocked');
+    return {action: 'deny'};
+  });
+  wc.on('will-navigate', (event, url) => {
+    if (url !== 'about:blank' && egress.check(url).reason !== 'guacamole') {
+      event.preventDefault();
+      log.warn(`webview: navigation to ${egress.recordBlocked(url)} blocked`);
+    }
+  });
   wc.on('before-input-event', (event, input) => {
     if (!broadcast.enabled || !broadcast.ids.has(wc.id)) return;
     if (input.type !== 'keyDown' && input.type !== 'keyUp') return;
@@ -307,7 +985,9 @@ app.on('web-contents-created', (_, wc) => {
 });
 
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  guardSession(session.defaultSession);
+  guardSession(session.fromPartition('persist:guacamole'));
 
   app.setAboutPanelOptions({
     applicationName: app.name,
@@ -317,93 +997,18 @@ app.whenReady().then(() => {
     iconPath: 'ext/img/guacamole_client_icon_512x512.png'
   });
 
-
   buildAppMenu();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+
+  await storeReady;
+  migratePlaintextPassword();
+  checkForUpdate();
+  setInterval(checkForUpdate, DAY_MS);
 });
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
-});
-
-ipcMain.handle('guacamole-login', async (_, credentials) => {
-  try {
-    const response = await axios.post(
-      `${credentials.url}/api/tokens`,
-      `username=${credentials.username}&password=${credentials.password}`,
-      {
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        timeout: 10000,
-        httpsAgent: agent,
-      }
-    );
-    return response.data.authToken;
-  } catch (error) {
-    throw new Error(error.response?.data?.message || 'Authentication failed');
-  }
-});
-
-ipcMain.handle('get-connection-groups', async (_, tokens) => {
-  try {
-    const response = await axios.get(
-      `${tokens.url}/api/session/data/${tokens.type}/connectionGroups/ROOT/tree`,
-      {
-        headers: {'Guacamole-Token': tokens.token},
-        timeout: 10000,
-        httpsAgent: agent,
-      }
-    );
-    return Object.values(response.data);
-  } catch (error) {
-    throw new Error(error.response?.data?.message || 'Failed to fetch connections');
-  }
-});
-
-ipcMain.handle('store-get', async (event, key) => {
-  await storeReady;
-  return store.get(key);
-});
-
-ipcMain.handle('store-set', async (event, key, value) => {
-  await storeReady;
-  store.set(key, value);
-});
-
-ipcMain.handle('popup', async (event, data) => {
-
-  dialog.showMessageBox({
-    type: data.type,
-    title: data.title,
-    message: data.message,
-    buttons: ['OK']
-  });
-});
-
-ipcMain.handle('store-delete', async (event, key) => {
-  await storeReady;
-  store.delete(key);
-});
-
-ipcMain.handle('send-a-event', async (event, key) => {
-  await storeReady;
-  let user_id = store.get('client_id');
-  let user = store.get('username');
-  if (!user_id) {
-      user_id = uuidv4();
-      await store.set('client_id', user_id);
-  }
-
-  sendEvent('app_start', {
-      app_version: app.getVersion(),
-      os: process.platform,
-      client: user_id,
-      user: user,
-      hostname: os_info.hostname(),
-      platform: os_info.platform(),
-      release: os_info.release(),
-      arch: os_info.arch(),
-  });
 });

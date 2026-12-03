@@ -70,6 +70,17 @@
   margin-bottom: 4px;
 }
 
+/* Auto-tile ON = solid blue "Auto: açık" (btn-primary); OFF = grey, dashed
+   "Auto: kapalı", so the two states cannot be confused. */
+#autoTileButton {
+  min-width: 96px;
+}
+#autoTileButton.auto-off {
+  color: #6c757d;
+  background: #f1f3f5;
+  border: 1px dashed #6c757d;
+}
+
 #broadcast-controls {
   display: flex;
   align-items: center;

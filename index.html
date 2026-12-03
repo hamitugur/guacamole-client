@@ -3,6 +3,10 @@
 
 <head>
   <meta charset="UTF-8">
+  <!-- Everything is local; the page itself makes no network requests (all go
+       through the main process). jsTree runs with core.worker:false, so no
+       worker-src is needed. Never add 'unsafe-inline' / 'unsafe-eval' to script-src. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Guacamole Client</title>
 
   <link rel="stylesheet" href="node_modules/bootstrap3/dist/css/bootstrap.min.css" />
@@ -63,7 +67,7 @@
   <div class="container-fluid" style="height: 95vh; overflow: hidden;">
 
     <div class="container mt-12">
-      <div id="error-message" class="alert alert-danger" role="alert" style="display: none;"></div>
+      <div id="error-message" class="alert alert-danger" role="alert" style="display: none; white-space: pre-line;"></div>
     </div>
 
     <div class="container mt-5" id="login-container">
@@ -77,7 +81,8 @@
 
                 <div class="form-group">
                   <label for="url">URL</label>
-                  <input type="url" class="form-control" id="url" aria-describedby="urlHelp" placeholder="Guacamole URL" required>
+                  <input type="url" class="form-control" id="url" aria-describedby="urlNote" placeholder="Guacamole URL" required>
+                  <small id="urlNote" class="form-text text-danger"></small>
                                 </div>
                 <div class="form-group">
                   <label for="username">Username</label>
@@ -85,7 +90,9 @@
                                 </div>
                 <div class="form-group">
                   <label for="password">Password</label>
-                  <input type="password" class="form-control" id="password" placeholder="Password">
+                  <input type="password" class="form-control" id="password" placeholder="Password" autocomplete="off">
+                  <small id="passwordNote" class="form-text text-muted"></small>
+                  <button type="button" class="btn btn-link btn-sm p-0" id="clearPasswordButton" style="display:none">Kayıtlı parolayı sil</button>
                                 </div>
                 <div class="form-group">
                   <label for="type">Guacamole DB</label>
@@ -131,7 +138,8 @@
           <div id="pane-toolbar">
             <button type="button" class="btn btn-outline-secondary btn-sm" id="sidebarToggle" title="Show / hide connections">&#9776;</button>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="layoutsButton" title="Save / load named layouts">Layouts</button>
-            <button type="button" class="btn btn-primary btn-sm" id="autoTileButton" title="Auto-tile is ON: panes are kept in a balanced grid">Auto</button>
+            <button type="button" class="btn btn-primary btn-sm" id="autoTileButton" title="Auto-tile is ON: panes are kept in a balanced grid">Auto: açık</button>
+            <button type="button" class="btn btn-outline-danger btn-sm" id="closeAllButton" title="Tüm pane'leri kapat (⌘⌥W)">Tümünü kapat</button>
             <div class="btn-group btn-group-sm" id="layout-presets" role="group" aria-label="Layouts">
               <button type="button" class="btn btn-outline-secondary" data-rows="1" data-cols="2" title="1 row, 2 columns">1x2</button>
               <button type="button" class="btn btn-outline-secondary" data-rows="2" data-cols="1" title="2 rows, 1 column">2x1</button>
