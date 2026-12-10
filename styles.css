@@ -1,0 +1,448 @@
+/* Pane layer: all webviews sit in one flat container as absolute wrappers.
+   Never re-parent a <webview>; only left/top/width/height change. */
+
+#webview-container {
+  display: flex;
+  flex-direction: column;
+  height: 94vh;
+}
+
+#webview-container {
+  position: relative; /* anchor for the layouts panel */
+}
+
+/* "Restore last layout" offer shown after login */
+#restore-banner {
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 4px 8px;
+  background: #fff8e1;
+  border: 1px solid #ffe08a;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+#restore-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Named layouts drop-down panel */
+#layouts-panel {
+  position: absolute;
+  top: 42px;
+  left: 15px;
+  z-index: 30;
+  width: 340px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--border-color, #dee2e6);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+.layouts-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.layouts-row:last-child {
+  margin-bottom: 0;
+}
+
+.layouts-row .form-control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#pane-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+/* Auto-tile ON = solid blue "Auto: açık" (btn-primary); OFF = grey, dashed
+   "Auto: kapalı", so the two states cannot be confused. */
+#autoTileButton {
+  min-width: 96px;
+}
+#autoTileButton.auto-off {
+  color: #6c757d;
+  background: #f1f3f5;
+  border: 1px dashed #6c757d;
+}
+
+#broadcast-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Broadcast selection: orange frame (dashed while the mode is off). */
+.pane.pane-broadcast {
+  border-color: #ff8c00;
+  border-style: dashed;
+}
+
+body.broadcast-on .pane.pane-broadcast {
+  border-style: solid;
+}
+
+/* Selected + focused: frame stays orange, the blue title bar shows focus. */
+.pane.pane-focused.pane-broadcast {
+  border-color: #ff8c00;
+}
+
+.pane.pane-broadcast .pane-header {
+  background: #8a4b00;
+}
+
+.pane-btn-broadcast.active {
+  background: #ff8c00;
+  color: #000;
+}
+
+#custom-layout {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+/* Same box as .btn-sm (Bootstrap's .form-control-sm gives the matching height). */
+#custom-layout input.form-control {
+  width: 56px;
+  padding: 0.25rem 0.25rem;
+  text-align: center;
+}
+
+/* Sidebar: width via --sidebar-w (set by the drag handle), collapsible. */
+#sidebar {
+  flex: 0 0 var(--sidebar-w, 16.6667%);
+  max-width: var(--sidebar-w, 16.6667%);
+  min-width: 0;
+}
+
+#sidebar-resizer {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+#sidebar-resizer {
+  transition: background-color 0.1s;
+}
+
+#sidebar-resizer:hover,
+#sidebar-resizer.active {
+  background: #3498db;
+}
+
+/* Long connection names: scroll horizontally instead of being cut off. */
+#tree {
+  overflow: auto;
+}
+
+#tree .jstree-container-ul {
+  min-width: max-content;
+}
+
+body.sidebar-collapsed #sidebar,
+body.sidebar-collapsed #sidebar-resizer {
+  display: none;
+}
+
+#webview-container {
+  flex: 1 1 0;
+  max-width: none;
+  min-width: 0;
+}
+
+/* While dragging a divider / the sidebar handle: webviews must not swallow
+   the mouse events. */
+body.resizing {
+  user-select: none;
+}
+
+body.resizing .pane-webview {
+  pointer-events: none;
+}
+
+body.resizing-col,
+body.resizing-col * {
+  cursor: col-resize !important;
+}
+
+body.resizing-row,
+body.resizing-row * {
+  cursor: row-resize !important;
+}
+
+/* Pane drag & drop */
+.pane-header {
+  cursor: grab;
+}
+
+body.dragging-pane,
+body.dragging-pane * {
+  cursor: grabbing !important;
+}
+
+.pane.pane-drag-source {
+  opacity: 0.6;
+}
+
+#drop-highlight {
+  position: absolute;
+  z-index: 20;
+  display: none;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: rgba(52, 152, 219, 0.35);
+  border: 2px dashed #3498db;
+}
+
+.divider {
+  position: absolute;
+  z-index: 5;
+}
+
+/* Wider invisible hit area than the 4px gutter. */
+.divider::before {
+  content: '';
+  position: absolute;
+}
+
+.divider-row {
+  cursor: col-resize;
+}
+
+.divider-row::before {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+}
+
+.divider-col {
+  cursor: row-resize;
+}
+
+.divider-col::before {
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
+}
+
+.divider:hover {
+  background: rgba(52, 152, 219, 0.6);
+}
+
+#pane-layer {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #2b2f33; /* shows through the gutters between panes */
+}
+
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: #000;
+  border: 2px solid transparent;
+  overflow: hidden;
+}
+
+.pane.pane-focused {
+  border-color: var(--secondary-color, #3498db);
+}
+
+.pane-header {
+  flex: 0 0 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 8px;
+  background: #3a3f44;
+  color: #e6e6e6;
+  font-size: 12px;
+  user-select: none;
+  cursor: default;
+}
+
+.pane.pane-focused .pane-header {
+  background: #2c6a96;
+}
+
+.pane-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-btn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.pane-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.pane-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pane-btn-close {
+  font-size: 18px;
+}
+
+/* Shown when the text size changed after this pane connected. */
+.pane-btn-reload {
+  display: none;
+  font-size: 14px;
+  color: #ffc107;
+}
+
+.pane-btn-reload.visible {
+  display: inline-block;
+}
+
+.pane-webview {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+/* ---------- confirmation modal (renderer.js appConfirm) ----------
+   Above everything, the loading overlay (1000) included; the backdrop also
+   keeps mouse clicks off the webviews while a question is open. */
+.app-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(0, 0, 0, 0.45);
+  align-items: center;
+  justify-content: center;
+}
+
+.app-modal.open {
+  display: flex;
+}
+
+/* One fixed size for every question: the text wraps, the box never grows
+   with it. */
+.app-modal-box {
+  box-sizing: border-box;
+  width: min(420px, 90vw);
+  max-height: 80vh;
+  overflow: auto;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  padding: 24px 24px 16px;
+  line-height: 1.5;
+}
+
+.app-modal-title {
+  font-weight: 600;
+  font-size: 16px;
+  margin-bottom: 10px;
+}
+
+.app-modal-title:empty,
+.app-modal-detail:empty {
+  display: none;
+}
+
+.app-modal-message,
+.app-modal-detail {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.app-modal-message {
+  font-size: 14px;
+  color: #222;
+}
+
+.app-modal-detail {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #555;
+}
+
+/* Right-aligned, all buttons as wide as the widest one (at least 100px). */
+.app-modal-buttons {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 10px;
+  width: max-content;
+  max-width: 100%;
+  margin: 24px 0 0 auto;
+}
+
+.app-modal-buttons .btn {
+  min-width: 100px;
+  padding: 8px 18px;
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* The selected button: what Enter runs. Clearly visible, keyboard or not. */
+.app-modal-buttons .btn.selected {
+  outline: 3px solid #0d6efd;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(13, 110, 253, 0.25);
+  font-weight: 600;
+}
+
+.app-modal-buttons .btn:focus {
+  box-shadow: none;
+}
+
+.app-modal-buttons .btn.selected:focus {
+  box-shadow: 0 0 0 6px rgba(13, 110, 253, 0.25);
+}
+
+/* Below the buttons, apart from them. */
+.app-modal-hint {
+  margin-top: 18px;
+  padding-top: 10px;
+  border-top: 1px solid #eee;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #888;
+  text-align: left;
+}

@@ -4,23 +4,25 @@
   "description": "Guacamole Client",
   "keywords": [],
   "main": "./main.js",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "author": "MEK(Mehmet Emin Karakaş)",
   "scripts": {
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
-    "lint": "echo \"No linting configured\""
+    "lint": "echo \"No linting configured\"",
+    "test": "node --test test/*.test.js",
+    "e2e": "node test/e2e/run.js"
   },
   "dependencies": {
-    "axios": "1.7.9",
+    "bootstrap": "4.3.1",
+    "bootstrap3": "npm:bootstrap@3.4.1",
     "btoa": "1.2.1",
-    "uuid": "^9.0.0",
     "electron-log": "5.3.0",
     "electron-store": "10.0.1",
-    "jstree": "3.3.17",
-    "update-electron-app": "3.1.1"
+    "jquery": "3.7.1",
+    "jstree": "3.3.17"
   },
   "devDependencies": {
     "@electron-forge/cli": "7.6.0",
@@ -28,48 +30,11 @@
     "@electron-forge/maker-rpm": "7.6.0",
     "@electron-forge/maker-squirrel": "7.6.0",
     "@electron-forge/maker-zip": "7.6.0",
+    "@electron-forge/plugin-fuses": "7.6.0",
     "@electron-forge/publisher-github": "^7.7.0",
-    "electron": "34.1.1"
-  },
-  "config": {
-    "forge": {
-      "packagerConfig": {
-        "icon": "ext/img/guacamole.icns"
-      },
-      "publishers": [
-        {
-          "name": "@electron-forge/publisher-github",
-          "config": {
-            "repository": {
-              "owner": "emin100",
-              "name": "guacamole-client"
-            },
-            "prerelease": false,
-            "draft": false,
-            "generateReleaseNotes": true
-          }
-        }
-      ],
-      "makers": [
-        {
-          "name": "@electron-forge/maker-squirrel"
-        },
-        {
-          "name": "@electron-forge/maker-zip",
-          "platforms": [
-            "darwin"
-          ]
-        },
-        {
-          "name": "@electron-forge/maker-deb",
-          "config": {}
-        },
-        {
-          "name": "@electron-forge/maker-rpm",
-          "config": {}
-        }
-      ]
-    }
+    "@electron/fuses": "1.8.0",
+    "electron": "34.1.1",
+    "playwright-core": "1.65.2"
   },
   "license": "MIT"
 }

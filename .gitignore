@@ -1,3 +1,7 @@
 node_modules
 out
 client_id.json
+.claude/
+CLAUDE.local.md
+test-artifacts/
+PLAN-*.md
