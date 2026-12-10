@@ -289,10 +289,25 @@ Sınırlar:
 
 ### Kurulum (macOS)
 
-- **Yayınlanmış sürüm:** `sudo bash tools/install.sh` (orijinal projenin yöntemi). `emin100/guacamole-client`'ın son sürümünü indirir ve `/Applications` altına kurar. Bu fork'taki değişiklikler orada yayınlanana kadar o sürümde bulunmayabilir.
+- **Yayınlanmış sürüm:** `tools/install.sh`, `sudo` olmadan (bkz. [Dağıtım](#dağıtım) ve README). `emin100/guacamole-client`'ın son sürümünü indirir ve `/Applications` altına kurar. Bu fork'taki değişiklikler orada yayınlanana kadar o sürümde bulunmayabilir.
 - **Kaynaktan:** `npm install`, ardından `npm run make`. Sonra `out/` altındaki `guacamole-client.app` dosyasını (ör. `out/guacamole-client-darwin-arm64/guacamole-client.app`) `/Applications` klasörüne kopyalayın.
 
 Uygulama imzasız olduğu için ilk açılışta macOS onay isteyebilir.
+
+### Dağıtım
+
+Orijinal projenin yöntemi korunur: `npm run publish` GitHub Releases'e yükler, kullanıcı `tools/install.sh` ile kurar.
+
+- **Release tarafı:** `forge.config.js`'teki `hooks.postMake`, `tools/release-checksums.js` ile o make çalışmasındaki bütün `.zip` çıktılarının SHA-256 özetini `SHA256SUMS` dosyasına yazar. Biçim `<sha256>  <dosya adı>`, yani `shasum -a 256 -c` ile uyumlu. Dosya her zip'in klasörüne yazılır ve artifact listesine bir kez eklenir; publisher-github onu da yükler. Ağ isteği yapılmaz.
+- **Birden fazla mimari:** Release'te tek bir `SHA256SUMS` olur ve publisher-github aynı adlı mevcut bir dosyanın üzerine yazmaz. Bu yüzden arm64 ve x64 tek çalışmada üretilmelidir (`npm run publish -- --arch=arm64,x64`). Ayrı çalışmalarda ikinci mimarinin satırı release'e girmez ve betik o mimaride kurmayı reddeder. Aynı nedenle yarıda kalmış bir yayın yeniden çalıştırılırsa eski `SHA256SUMS` release'te kalır ve yeniden üretilen zip'le uyuşmaz. Bu durumda `SHA256SUMS` ve zip'ler release'ten silinip yeniden yayınlanmalıdır.
+- **Kurulum tarafı:** `tools/install.sh` kullanıcı olarak çalışır (root ile durur). Gövde `main()` içindedir; `curl | bash` ile yarım inen betik hiçbir şey çalıştırmaz.
+  - Yalnızca HTTPS kullanır, yönlendirmelerde de. `~/.curlrc` okunmaz (`curl -q`).
+  - Zip'i `SHA256SUMS` ile doğrular, uygulamanın sürümünü etiketle karşılaştırır.
+  - Paketin dışını gösteren ya da mutlak symlink'leri reddeder. Grup/diğer yazma izinlerini kaldırır. Ad-hoc imzalamayı geçici klasörde yapar.
+  - Yeni uygulamayı hedef klasördeki gizli bir mktemp klasörüne taşır. Sonra eski uygulamayı `.app.bak` yapıp yenisini yerine koyar; bunlar aynı klasörde yeniden adlandırmalardır. Önceki `.bak` iş bitene kadar silinmez, çünkü yarıda kalmış bir kurulumdan kalan tek kopya olabilir. Bir adım başarısız olursa ya da betik yeni uygulama yerine oturmadan kesilirse eski uygulama ve eski `.bak` geri konur. Eski `.bak` geri konamazsa silinmez, gizli klasörde kalır ve betik yerini yazar.
+- **Testler:** `test/install-sh.test.js` betiği `127.0.0.1`'deki sahte bir release sunucusuna karşı çalıştırır. `GUAC_APPS_DIR` geçici klasördür. `codesign`, `xattr`, `pgrep`, `id` ve `uname` PATH'teki sahte komutlardır. `mv` için de bir sarmalayıcı vardır. Bununla bazı taşımalar başarısız yapılır ya da taşımadan hemen sonra betiğe SIGINT gönderilir. Böylece geri yükleme denenir. Gerçek `/Applications`'a ve ağa dokunulmaz. `GUAC_API_BASE` / `GUAC_DOWNLOAD_BASE` yalnızca `https://` ya da `http://127.0.0.1` kabul eder.
+
+Sınır: `SHA256SUMS` zip ile aynı release'te durur. Bu yüzden bozuk ya da yarım indirmeye karşı korur, ama release'i değiştirebilen birine karşı korumaz: o kişi zip ile birlikte `SHA256SUMS`'ı da değiştirebilir. Buna karşı imzalı özetler (ör. Developer ID ile kod imzası ve notarization, ya da ayrı bir anahtarla imzalanmış `SHA256SUMS`) gerekir. `curl | bash` ile çalıştırılan betik de GitHub'dan geldiği hâliyle çalışır; etiketli URL kullanmak ya da önce indirip okumak bunu sınırlar.
 
 ### Paket içeriği kontrolü
 

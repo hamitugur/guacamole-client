@@ -1,5 +1,6 @@
 const {FusesPlugin} = require('@electron-forge/plugin-fuses');
 const {FuseV1Options, FuseVersion} = require('@electron/fuses');
+const {addChecksums} = require('./tools/release-checksums');
 
 module.exports = {
   packagerConfig: {
@@ -43,6 +44,11 @@ module.exports = {
     {name: '@electron-forge/maker-deb', config: {}},
     {name: '@electron-forge/maker-rpm', config: {}},
   ],
+  hooks: {
+    // SHA256SUMS for the .zip outputs, uploaded with them; tools/install.sh
+    // refuses a zip that is not listed there or does not match.
+    postMake: async (_forgeConfig, makeResults) => addChecksums(makeResults),
+  },
   plugins: [
     // Electron fuses are flipped in the packaged binary at package time.
     new FusesPlugin({
